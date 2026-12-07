@@ -1,7 +1,6 @@
-# ThinkPad T480 — Debian 13 (Trixie) & Hyprland
+# ThinkPad T480 - Debian 13 (Trixie) & Hyprland
 
-A clean, reproducible setup guide and automated rice script for running **Debian 13 "trixie"** with **Hyprland 0.55** (via official `trixie-backports`) on a **Lenovo ThinkPad T480**, themed with **Catppuccin Mocha**.
-
+A clean, reproducible setup guide and automated rice script (`rice-setup-custom.sh`) for running **Debian 13 "trixie"** with **Hyprland 0.55** (via official `trixie-backports`) on a **Lenovo ThinkPad T480**, themed with **Catppuccin Mocha**.
 
 ---
 
@@ -25,19 +24,21 @@ A clean, reproducible setup guide and automated rice script for running **Debian
 ## Features
 
 - **Minimal Debian 13 Base:** Installed from the Debian 13.8 `amd64` netinst ISO using standard unencrypted partitioning (all files in one partition, no bloat).
-- **Official Packages Only:** Hyprland `0.55.x` and companion portals installed cleanly from `trixie-backports`—no compiling or third-party PPAs.
+- **Official Packages Only:** Hyprland `0.55.x` and companion portals installed cleanly from `trixie-backports`, with no compiling or third-party PPAs.
 - **Modern Lua Config:** Uses Hyprland 0.55's native `hyprland.lua` configuration format.
 - **ThinkPad T480 Tuned:**
   - Intel microcode, Wi-Fi (`iwlwifi`), graphics, and SOF audio firmware.
   - Dual-battery (`BAT0` & `BAT1`) charge thresholds (`75%`–`80%`) via `tlp` + `thermald`.
   - Dual-battery indicator in Waybar + low-battery warning script (`15%` and `5%`).
   - Backported `fwupd` for safe BIOS and Thunderbolt firmware updates.
-- **Catppuccin Mocha Rice (`rice-setup.sh`):**
-  - **Login:** `greetd` + `tuigreet`
-  - **Bar & Launcher:** `waybar` + `fuzzel`
-  - **Notifications & Terminal:** `mako` + `kitty`
-  - **Lock, Idle & Wallpaper:** `hyprlock`, `hypridle`, `swaybg`
-  - **Utilities:** `thunar`, `udiskie`, `imv`, `grim`/`slurp`, `wf-recorder`, `cliphist`, `qt6ct`
+- **Catppuccin Mocha Rice (`rice-setup-custom.sh`):**
+  - **Login & Boot:** `greetd` + Mocha Card graphical `gtkgreet` (with optional Plymouth silent boot splash)
+  - **Bar & Launcher:** `waybar` + `fuzzel` (plus instant searchable keybind finder & screenshot menu)
+  - **Instant Overlays:** 0%-idle-CPU GTK4 (`gtk4-layer-shell`) `Alt + Tab` window switcher and `Super + X` power menu daemons
+  - **Notifications & Terminal:** `mako` + translucent blurred `kitty`
+  - **Lock, Idle & Wallpaper:** blurred-screenshot `hyprlock`, `hypridle`, `swaybg`
+  - **Security (optional prompt):** `ufw` + Wayland-ready `gufw` and `OpenSnitch` application firewall (configured with `proc` monitor for Debian 13's kernel and floating top-right popups)
+  - **Utilities & Theming:** `thunar`, `udiskie`, `imv`, `grim`/`slurp`, `wf-recorder`, `cliphist`, `qt5ct`/`qt6ct`, `Papirus-Dark` icons
   - Automatic `.bak-<timestamp>` backups before overwriting any existing config.
 
 ---
@@ -46,28 +47,29 @@ A clean, reproducible setup guide and automated rice script for running **Debian
 
 | File | Description |
 | --- | --- |
-| `rice-setup.sh` | Configures `~/.config/{hypr,waybar,fuzzel,mako,kitty}` and helper scripts (`~/.local/bin/*`) |
+| `rice-setup-custom.sh` | Configures `~/.config/{hypr,waybar,fuzzel,mako,kitty,qt5ct,qt6ct}`, graphical `gtkgreet`, helper scripts (`~/.local/bin/*`), and optional boot/firewall setup |
 | `Debian_13_and_Hyprland_on_ThinkPad_T480.md` | Full step-by-step installation, BIOS, firmware, package, and troubleshooting guide |
+| `KEYBINDS.md` | Complete Hyprland keybinds cheatsheet |
 
 ---
 
 ## Quick Start
 
 1. Follow sections **1–4** of the [installation guide](./Debian_13_and_Hyprland_on_ThinkPad_T480.md) to install Debian 13, configure T480 firmware/power, and install Hyprland + `greetd`.
-2. Copy `rice-setup.sh` onto your T480 and run it **without `sudo`**:
+2. Copy `rice-setup-custom.sh` onto your T480 and run it **without `sudo`**:
 
    ```bash
-   bash ~/rice-setup.sh
+   bash ~/rice-setup-custom.sh
    sudo reboot
    ```
 
    *(Optional)* To also install [HyprMod](https://github.com/BlueManCZ/hyprmod), run:
 
    ```bash
-   INSTALL_HYPRMOD=1 bash ~/rice-setup.sh
+   INSTALL_HYPRMOD=1 bash ~/rice-setup-custom.sh
    ```
 
-3. *(Optional)* Save a wallpaper to `~/Pictures/wall.jpg` and adjust `scale` in `~/.config/hypr/hyprland.lua` (`1` default, `1.25` for 1080p, `1.5` for WQHD).
+3. *(Optional)* Save a wallpaper to `~/Pictures/wall.png` or `~/Pictures/wall.jpg` and adjust `scale` in `~/.config/hypr/hyprland.lua` (`1.25` default for 1080p, `1` unscaled, `1.5` for WQHD).
 
 ---
 
@@ -77,6 +79,7 @@ A clean, reproducible setup guide and automated rice script for running **Debian
 | --- | --- |
 | `Super + Return` | Open terminal (`kitty`) |
 | `Super + D` | App launcher (`fuzzel`) |
+| `Super + /` / `Super + F1` | Searchable keybind finder |
 | `Super + B` / `Super + E` | Browser (`firefox-esr`) / Files (`thunar`) |
 | `Super + Q` | Close active window |
 | `Super + H / J / K / L` | Move focus (`+ Shift` to move window, `+ Ctrl` to resize) |
@@ -85,9 +88,10 @@ A clean, reproducible setup guide and automated rice script for running **Debian
 | `Super + Shift + Tab` | Searchable window menu |
 | `Super + F` / `Super + M` | Fullscreen / Maximize |
 | `Super + V` | Clipboard history |
-| `Print` / `Super + Shift + S` | Save full screenshot / Copy region screenshot |
+| `Super + S` | Screenshot menu (full, region, active window, 3s / 5s delay) |
+| `Print` / `Super + Shift + S` | Save & copy full screenshot / Copy region screenshot |
 | `Super + Shift + R` / `Super + Ctrl + R` | Record region / Record full screen |
 | `Super + X` | Power menu (Lock, Suspend, Log out, Reboot, Shut down) |
 | `Super + Escape` | Lock screen immediately |
 
-See the full guide for every binding, external monitor setup, freezing backports with `apt-mark hold`, and troubleshooting.
+See [KEYBINDS.md](./KEYBINDS.md) and the [full guide](./Debian_13_and_Hyprland_on_ThinkPad_T480.md) for every binding, external monitor setup, freezing backports with `apt-mark hold`, and troubleshooting.

@@ -4,7 +4,41 @@ Dec 4, 2026 · marvelusional
 
 This guide installs Debian 13 "trixie" over Windows, then Hyprland 0.55 from the official backports. Do these steps while Windows still works.
 
-Also save `rice-setup.sh` (attached in the chat) to a second USB stick or your phone now. You'll need it in section 5.
+Also save `rice-setup-custom.sh` from this repository to a second USB stick or your phone now. You'll need it in section 5.
+
+## Previews
+
+Real screenshots captured on a ThinkPad T480 (1920×1080 at `1.25` scaling) running Debian 13 "trixie", Hyprland 0.55.2, and the Catppuccin Mocha rice.
+
+### Clean desktop & Waybar
+
+![Clean desktop with Catppuccin Mocha Waybar on ThinkPad T480](screenshots/2026-12-07_15-25-05.png)
+
+*Empty workspace showing the floating Waybar with workspace indicator, centered clock, system tray (`udiskie`, NetworkManager, Bluetooth, OpenSnitch), volume, brightness, Wi-Fi, CPU, RAM, and dual ThinkPad batteries (`B0` and `B1`).*
+
+### App launcher (`fuzzel`, `Super + D`)
+
+![Fuzzel app launcher themed in Catppuccin Mocha with Papirus-Dark icons](screenshots/2026-12-07_15-25-18.png)
+
+*Centered `fuzzel` launcher with `Papirus-Dark` icons listing Firefox ESR, LocalSend, Thunar, Firewall Configuration (`gufw`), OpenSnitch, `btop++`, HyprMod, and synced AppImages.*
+
+### Dwindle tiling & blurred terminals
+
+![Three-pane dwindle tiling layout with blurred kitty terminals and Firefox ESR](screenshots/2026-12-07_15-26-24.png)
+
+*Three-pane dwindle layout featuring translucent blurred `kitty` terminals, the active mauve-to-blue 45° gradient border, rounded corners, and Firefox ESR.*
+
+### Compact window switcher (`Alt + Tab`)
+
+![Compact GTK4 Alt+Tab window switcher over side-by-side split kitty terminals](screenshots/2026-12-07_15-25-56.png)
+
+*Side-by-side blurred `kitty` terminals with the centered GTK4 (`gtk4-layer-shell`) MRU window switcher overlay.*
+
+### HyprMod GUI & multi-workspace switcher
+
+![HyprMod live settings GUI tiled with Firefox ESR, kitty, and multi-workspace Alt+Tab overlay](screenshots/2026-12-07_15-31-46.png)
+
+*Optional `HyprMod` settings app tiled alongside Firefox ESR and `kitty`, with `Alt + Tab` spanning windows across workspaces `[2]` and `[1]`.*
 
 ## 1. Before you wipe Windows
 
@@ -42,11 +76,11 @@ Save with F10, plug in AC power, press F12 and boot the USB.
 1. Language, location and keyboard: your preference. Location Indonesia gives you a nearby mirror and the right time zone options.
 2. Network: Ethernet is easiest. Wi-Fi also works on the T480.
 3. Root password: leave both fields empty. Your user then gets `sudo`.
-4. Partitioning: Guided, use entire disk and set up encrypted LVM. Choose the internal SSD, not the USB. This erases Windows. Use a strong passphrase and don't lose it.
-5. Layout: All files in one partition is fine. If the installer offers a swap size, 8 GB is plenty without hibernation.
+4. Partitioning: **Guided - use entire disk** (do **not** use encrypted LVM). Choose the internal SSD, not the USB. This erases Windows.
+5. Layout: **All files in one partition** (recommended for new users). If the installer offers a swap size, 8 GB is plenty without hibernation.
 6. Mirror: `deb.debian.org`.
 7. Software selection: uncheck Debian desktop environment and GNOME. Keep only standard system utilities.
-8. Finish, remove the USB and reboot. Enter the disk passphrase, then log in at the text console.
+8. Finish, remove the USB and reboot, then log in at the text console.
 
 Want a safety net? Tick Xfce in step 7 as a fallback desktop. If you want to keep Windows instead, shrink its partition first and use manual partitioning. This guide doesn't cover dual boot.
 
@@ -175,15 +209,15 @@ mkdir -p ~/.config/{hypr,waybar,fuzzel,mako,kitty} ~/Pictures/Screenshots
 
 ## 5. The rice: Catppuccin Mocha
 
-The look is dark Catppuccin Mocha with mauve-to-blue borders, blur, rounded corners, a floating bar and both T480 batteries shown. One script, `rice-setup.sh` (attached in the chat), writes every config. It backs up any file it replaces.
+The look is dark Catppuccin Mocha with mauve-to-blue borders, blur, rounded corners, a floating bar and both T480 batteries shown. One script, `rice-setup-custom.sh`, writes every config and helper daemon. It backs up any file it replaces.
 
-Run it: put `rice-setup.sh` on a second USB stick, then at the text console:
+Run it: put `rice-setup-custom.sh` on a second USB stick, then at the text console:
 
 ```
 lsblk                                   # find the stick, e.g. sda1
 sudo mount /dev/sda1 /mnt
-cp /mnt/rice-setup.sh ~/ && sudo umount /mnt
-bash ~/rice-setup.sh                    # no sudo
+cp /mnt/rice-setup-custom.sh ~/ && sudo umount /mnt
+bash ~/rice-setup-custom.sh             # no sudo
 sudo reboot
 ```
 
@@ -191,11 +225,13 @@ sudo reboot
 | --- | --- |
 | hypr/hyprland.lua | Keys, gaps, borders, animations, touchpad, autostart |
 | hypr/hypridle.conf | Lock at 5 min, screen off at 5.5 min, suspend at 15 min |
-| hypr/hyprlock.conf | Lock screen |
-| waybar/config.jsonc, waybar/style.css | Bar modules and colors |
-| fuzzel/fuzzel.ini | App launcher |
-| mako/config | Notifications |
-| kitty/kitty.conf | Terminal |
+| hypr/hyprlock.conf | Blurred-screenshot lock screen |
+| waybar/config.jsonc, waybar/style.css | Bar modules, dual battery readouts, and colors |
+| fuzzel/fuzzel.ini | App launcher, keybind finder, and screenshot menu |
+| mako/config | Notifications and volume/brightness OSD bars |
+| kitty/kitty.conf | Translucent terminal and Catppuccin Mocha palette |
+| qt5ct/ & qt6ct/ | Catppuccin Mocha palette for Qt5 and Qt6 apps |
+| greetd/gtkgreet.css | Mocha Card graphical login greeter theme (applied via prompt) |
 
 ### Keys (Super is the Windows key)
 
@@ -223,11 +259,14 @@ sudo reboot
 | Super + G / Super + Shift + G | Make a tab group / next tab |
 | Super + minus / Super + Shift + minus | Show scratchpad / send window to it |
 | Super + left-drag / right-drag | Move / resize a floating window |
+| Super + / , Super + ? , Super + F1 | Searchable keybind finder (`fuzzel`) |
 | Super + V | Clipboard history |
 | Super + N / Super + Shift + N | Dismiss / restore notification |
-| Print / Super + Shift + S | Save screenshot / copy a region |
+| Super + S | Screenshot menu: full screen, region, active window, 3s / 5s delay |
+| Print / Super + Ctrl + S | Save full screenshot to file and copy to clipboard |
 | Super + Print | Full screenshot to clipboard |
-| Super + Alt + S | Region screenshot saved to file |
+| Super + Shift + S | Copy region screenshot to clipboard |
+| Super + Alt + S | Save region screenshot to file and copy to clipboard |
 | Super + Shift + R | Start or stop recording a region |
 | Super + Ctrl + R | Start or stop recording the whole screen |
 | Volume, mute, mic mute, brightness keys | Work as labeled, with an on-screen popup |
@@ -242,7 +281,7 @@ sudo reboot
 ### Make it yours
 
 - Wallpaper: save an image as `~/Pictures/wall.png` (transparent PNGs keep the `#1e1e2e` backdrop) or `~/Pictures/wall.jpg`, then log out and back in.
-- Scaling: in `hyprland.lua`, change `scale = 1` to `1.25` on 1080p if text is small, or `1.5` on WQHD.
+- Scaling: `hyprland.lua` defaults to `scale = 1.25` for crisp 1080p text; change it to `1` unscaled or `1.5` on WQHD.
 - Accent color: replace `cba6f7` (mauve) in the config files with another Catppuccin color.
 
 Hyprland reloads `hyprland.lua` on save. Run `hyprctl configerrors` if something looks wrong.
@@ -251,7 +290,7 @@ Hyprland reloads `hyprland.lua` on save. Run `hyprctl configerrors` if something
 
 ```
 -- ~/.config/hypr/hyprland.lua (excerpt: the parts you'll tweak most)
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1.25 })
 
 hl.config({
   general = {
@@ -290,7 +329,8 @@ Things the script doesn't cover but you'll want in the first week.
 - **Keyboard layout:** change `kb_layout = "us"` in the `input` block. For two layouts use `kb_layout = "us,de"` and add `kb_options = "grp:alt_shift_toggle"`.
 - **Autostart an app:** add an `hl.exec_cmd("app-name")` line inside the `hyprland.start` block.
 - **Your own keybinds:** copy any `hl.bind(...)` line in `hyprland.lua` and change the keys and command.
-- **Screenshots:** the full-screen and saved-region binds write to `~/Pictures/Screenshots`. Super + Shift + S copies to the clipboard only.
+- **Screenshots:** press `Super + S` for the interactive screenshot menu (full screen, region, active window, or 3s / 5s delayed captures for menus and lock screens). Saved captures go to `~/Pictures/Screenshots` and are copied to the clipboard. `Super + Shift + S` copies a region to the clipboard only.
+- **Keybind finder:** press `Super + /`, `Super + ?`, or `Super + F1` to search every binding in `fuzzel`.
 - **Undo a bad edit:** the script saved each file it replaced next to the original as `<name>.bak-<timestamp>`. Copy it back over the original.
 - **Updating:** run `sudo apt update && sudo apt full-upgrade`, then `sudo fwupdmgr update` with AC power plugged in. Packages you froze in "Freezing the backported packages" below are skipped.
 
@@ -357,15 +397,17 @@ Super + Shift + R lets you drag out a region and starts recording. Super + Ctrl 
 
 ### Consistent theming
 
-The script sets dark mode for GTK apps, Papirus-Dark icons and the Adwaita cursor at every login. It also installs a Catppuccin Mocha palette for Qt apps through `qt6ct`. These packages come from the install list in section 4:
+The script sets dark mode for GTK apps, Papirus-Dark icons and the Adwaita cursor at every login. It also installs a Catppuccin Mocha palette for Qt apps through `qt5ct` and `qt6ct`. These packages come from the install list in section 4 (and `apply-firewall` adds `qt5ct` for OpenSnitch):
 
 - **GTK:** `gnome-themes-extra`, `adwaita-icon-theme`, `libglib2.0-bin` and `dconf-gsettings-backend`. Newer GTK4 apps follow the dark-mode setting.
-- **Qt:** `qt6ct`. Run `qt6ct` to change the style, icons or palette later. Qt apps only pick it up after you restart them.
+- **Qt:** `qt5ct` and `qt6ct`. Run them to change the style, icons or palette later. Qt apps only pick it up after you restart them.
 - **Not in Debian:** the full Catppuccin GTK theme and the Catppuccin Kvantum theme for Qt are manual downloads from the Catppuccin GitHub organization. The setup works without them, but apps won't match as closely.
 
 ### Optional extras
 
-- **HyprMod:** a GTK settings app for Hyprland that applies changes live. It isn't in Debian, so the script can install it from github.com/BlueManCZ/hyprmod if you run `INSTALL_HYPRMOD=1 bash ~/rice-setup.sh`. Recent releases support Lua configs, but it is young software. On first launch it asks to add one include line to `hyprland.lua`, so keep the script's `.bak` files as a fallback.
+- **HyprMod:** a GTK settings app for Hyprland that applies changes live. It isn't in Debian, so the script can install it from github.com/BlueManCZ/hyprmod if you run `INSTALL_HYPRMOD=1 bash ~/rice-setup-custom.sh`. Recent releases support Lua configs, but it is young software. On first launch it asks to add one include line to `hyprland.lua`, so keep the script's `.bak` files as a fallback.
+- **Firewall (`ufw` / `gufw` + `OpenSnitch`):** offered at the end of `rice-setup-custom.sh` (or run `~/.local/bin/apply-firewall` later). Installs a Wayland-safe `gufw` wrapper and `OpenSnitch` configured with `ProcMonitorMethod = "proc"` (avoiding eBPF verifier failures on Debian 13's 6.12 kernel) and floating pinned top-right prompt popups.
+- **Graphical login & boot splash:** `rice-setup-custom.sh` can also set up the Mocha Card `gtkgreet` greeter and a silent Plymouth boot splash via its interactive prompts.
 
 ## 7. Troubleshooting and sources
 
@@ -384,7 +426,7 @@ Press Ctrl + Alt + F2 to get a text console if the graphical session breaks.
 | Screen sharing fails | Confirm `xdg-desktop-portal-hyprland` is installed, then log out and in |
 | Backports packages not updating | They may be held: check `apt-mark showhold`. Otherwise `sudo apt install -t trixie-backports <package>` upgrades one; plain `apt upgrade` also follows packages already installed from backports |
 
-The setup script, Lua config and Waybar JSON passed syntax checks, but nothing has been run on a T480 or a live Hyprland session. Expect to fix a small thing or two on first boot.
+Tested on a Lenovo ThinkPad T480 running Debian 13 "trixie" and Hyprland 0.55.2.
 
 ### Sources (checked 4 December 2026)
 
