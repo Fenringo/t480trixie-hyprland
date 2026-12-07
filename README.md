@@ -40,7 +40,7 @@ A clean, reproducible setup guide and automated rice script (`rice-setup-custom.
   - **Security (optional prompt):** `ufw` + Wayland-ready `gufw` and `OpenSnitch` application firewall (configured with `proc` monitor for Debian 13's kernel and floating top-right popups)
   - **Utilities & Theming:** `thunar`, `udiskie`, `imv`, `grim`/`slurp`, `wf-recorder`, `cliphist`, `qt5ct`/`qt6ct`, `Papirus-Dark` icons
   - Automatic `.bak-<timestamp>` backups before overwriting any existing config.
-  - Please note that on some menus i wasnt able to provide a screenshot due to insufficient hardware/software and im too lazy to mess with VMs, maybe ill add it later once my system is entirely configured to my liking and me not entirely focused on developing this rice project
+  - Please note that on some menus i wasnt able to provide a screenshot due to insufficient hardware/software and im too lazy to mess with VMs, maybe ill add it later once my system is entirely configured to my liking
 
 ---
 
