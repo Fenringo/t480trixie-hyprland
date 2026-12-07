@@ -8,17 +8,17 @@ Theres two scripts currently and one of them is the full experience (`rice-setup
 
 ## Previews
 
-![Clean desktop with Catppuccin Mocha Waybar on ThinkPad T480](/assets/aistudio/2026-12-07_15-25-05_d926a394.png)
+![Clean desktop with Catppuccin Mocha Waybar on ThinkPad T480](screenshots/2026-12-07_15-25-05.png)
 *Clean desktop on ThinkPad T480 (1920×1080 at `1.25` scaling) with floating Waybar, system tray (`udiskie`, Wi-Fi, Bluetooth, OpenSnitch), and dual batteries (`B0`/`B1`).*
 
 | App Launcher (`Super + D`) | Dwindle Tiling & Blur |
 | :---: | :---: |
-| ![Fuzzel app launcher themed in Catppuccin Mocha with Papirus-Dark icons](/assets/aistudio/2026-12-07_15-25-18_ecd81969.png) | ![Three-pane dwindle tiling layout with blurred kitty terminals and Firefox ESR](/assets/aistudio/2026-12-07_15-26-24_e6bcf300.png) |
+| ![Fuzzel app launcher themed in Catppuccin Mocha with Papirus-Dark icons](screenshots/2026-12-07_15-25-18.png) | ![Three-pane dwindle tiling layout with blurred kitty terminals and Firefox ESR](screenshots/2026-12-07_15-26-24.png) |
 | *`fuzzel` with `Papirus-Dark` icons, `gufw`, OpenSnitch, and HyprMod* | *Blurred `kitty` terminals, mauve-to-blue gradient border, and Firefox ESR* |
 
 | Compact Switcher (`Alt + Tab`) | HyprMod & Multi-Workspace (`Alt + Tab`) |
 | :---: | :---: |
-| ![Compact GTK4 Alt+Tab window switcher over side-by-side split kitty terminals](/assets/aistudio/2026-12-07_15-25-56_9c0cf620.png) | ![HyprMod live settings GUI tiled with Firefox ESR, kitty, and multi-workspace Alt+Tab overlay](/assets/aistudio/2026-12-07_15-31-46_9a5ada6b.png) |
+| ![Compact GTK4 Alt+Tab window switcher over side-by-side split kitty terminals](screenshots/2026-12-07_15-25-56.png) | ![HyprMod live settings GUI tiled with Firefox ESR, kitty, and multi-workspace Alt+Tab overlay](screenshots/2026-12-07_15-31-46.png) |
 | *Centered GTK4 (`gtk4-layer-shell`) MRU overlay over split `kitty` panes* | *Live `HyprMod` GUI tiled with Firefox & `kitty`, switching across workspaces* |
 
 ---
