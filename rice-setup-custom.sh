@@ -77,6 +77,7 @@ hl.animation({ leaf = "workspaces", enabled = true, speed = 3, bezier = "smooth"
 
 hl.layer_rule({ match = { namespace = "power-menu" }, no_anim = true })
 hl.layer_rule({ match = { namespace = "alttab" }, no_anim = true })
+hl.layer_rule({ match = { namespace = "selection" }, no_anim = true })
 
 -- OpenSnitch (Qt5 UI, class "opensnitch_ui" or "opensnitch-ui"): never tile its windows.
 hl.window_rule({ name = "opensnitch-float", match = { class = "^(opensnitch[_-]ui)$" }, float = true })
@@ -113,8 +114,13 @@ hl.bind(mod .. " + CTRL + SHIFT + Escape", hl.dsp.exec_cmd("systemctl poweroff")
 hl.bind(mod .. " + SHIFT + R", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/rec-toggle'"))
 hl.bind(mod .. " + CTRL + R", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/rec-toggle full'"))
 hl.bind(mod .. " + V", hl.dsp.exec_cmd("sh -c 'sel=$(cliphist list | fuzzel --dmenu) && [ -n \"$sel\" ] && printf \"%s\\n\" \"$sel\" | cliphist decode | wl-copy'"))
-hl.bind("Print", hl.dsp.exec_cmd("sh -c 'mkdir -p \"$HOME/Pictures/Screenshots\" && grim \"$HOME/Pictures/Screenshots/$(date +%F_%H-%M-%S).png\"'"))
-hl.bind(mod .. " + SHIFT + S", hl.dsp.exec_cmd("sh -c 'g=$(slurp) && [ -n \"$g\" ] && grim -g \"$g\" - | wl-copy'"))
+hl.bind(mod .. " + slash", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/keybinds'"))
+hl.bind(mod .. " + SHIFT + slash", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/keybinds'"))
+hl.bind(mod .. " + F1", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/keybinds'"))
+hl.bind(mod .. " + S", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/screenshot menu'"))
+hl.bind("Print", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/screenshot full'"))
+hl.bind(mod .. " + CTRL + S", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/screenshot full'"))
+hl.bind(mod .. " + SHIFT + S", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/screenshot region-copy'"))
 
 -- Focus and move: H J K L
 for key, dir in pairs({ H = "left", J = "down", K = "up", L = "right" }) do
@@ -198,8 +204,8 @@ hl.bind(mod .. " + N", hl.dsp.exec_cmd("makoctl dismiss"))
 hl.bind(mod .. " + SHIFT + N", hl.dsp.exec_cmd("makoctl restore"))
 
 -- More screenshots
-hl.bind(mod .. " + Print", hl.dsp.exec_cmd("grim - | wl-copy"))
-hl.bind(mod .. " + ALT + S", hl.dsp.exec_cmd("sh -c 'g=$(slurp) && [ -n \"$g\" ] && mkdir -p \"$HOME/Pictures/Screenshots\" && grim -g \"$g\" \"$HOME/Pictures/Screenshots/$(date +%F_%H-%M-%S).png\"'"))
+hl.bind(mod .. " + Print", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/screenshot full-copy'"))
+hl.bind(mod .. " + ALT + S", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/screenshot region'"))
 
 -- Media (playerctl)
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
@@ -1324,6 +1330,258 @@ else
 fi
 REC_EOF
 
+backup "$HOME/.local/bin/screenshot"
+cat > "$HOME/.local/bin/screenshot" <<'SHOT_EOF'
+#!/usr/bin/env bash
+# Screenshot helper for Hyprland (grim + slurp + wl-copy + mako notifications).
+# Usage: screenshot [menu|full|full-copy|region|region-copy|window|delay [secs]]
+set -euo pipefail
+
+mode="${1:-menu}"
+dir="$HOME/Pictures/Screenshots"
+
+notify() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a "Screenshot" "$@" 2>/dev/null || true
+}
+
+require_cmd() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        notify -u critical "Screenshot failed" "$1 is not installed"
+        echo "screenshot: $1 is not installed" >&2
+        exit 1
+    fi
+}
+
+next_file() {
+    mkdir -p "$dir"
+    local base="$dir/$(date +%F_%H-%M-%S)"
+    local path="${base}.png"
+    local n=1
+    while [ -e "$path" ]; do
+        path="${base}-${n}.png"
+        n=$((n + 1))
+    done
+    printf '%s\n' "$path"
+}
+
+copy_file() {
+    if command -v wl-copy >/dev/null 2>&1; then
+        wl-copy --type image/png < "$1" >/dev/null 2>&1
+        return 0
+    fi
+    return 1
+}
+
+pick_region() {
+    require_cmd slurp
+    pgrep -u "$(id -un)" -x slurp >/dev/null 2>&1 && exit 0
+    slurp -b '#11111b66' -c '#cba6f7ff' -s '#cba6f718' -w 2 2>/dev/null || true
+}
+
+save_and_notify() {
+    local file="$1"
+    local label="$2"
+    if copy_file "$file"; then
+        notify -i "$file" "$label saved" "$(basename "$file") (copied to clipboard)"
+    else
+        notify -i "$file" "$label saved" "$(basename "$file")"
+    fi
+}
+
+capture_full() {
+    require_cmd grim
+    local file
+    file="$(next_file)"
+    grim "$file"
+    save_and_notify "$file" "Screenshot"
+}
+
+capture_full_copy() {
+    require_cmd grim
+    require_cmd wl-copy
+    grim - | wl-copy --type image/png >/dev/null 2>&1
+    notify "Screenshot copied" "Full screen copied to clipboard"
+}
+
+capture_region() {
+    require_cmd grim
+    local geom
+    geom="$(pick_region)"
+    [ -n "$geom" ] || exit 0
+    local file
+    file="$(next_file)"
+    grim -g "$geom" "$file"
+    save_and_notify "$file" "Region screenshot"
+}
+
+capture_region_copy() {
+    require_cmd grim
+    require_cmd wl-copy
+    local geom
+    geom="$(pick_region)"
+    [ -n "$geom" ] || exit 0
+    grim -g "$geom" - | wl-copy --type image/png >/dev/null 2>&1
+    notify "Region copied" "Selection copied to clipboard"
+}
+
+capture_window() {
+    require_cmd grim
+    require_cmd hyprctl
+    require_cmd jq
+    local win mons geom
+    win="$(hyprctl activewindow -j 2>/dev/null || true)"
+    [ -n "$win" ] || win='{}'
+    mons="$(hyprctl monitors -j 2>/dev/null || true)"
+    [ -n "$mons" ] || mons='[]'
+    geom="$(jq -rn --argjson w "$win" --argjson ms "$mons" '
+        if ($w.address // "") == "" or ($w.size[0] // 0) <= 0 or ($w.size[1] // 0) <= 0 then
+            ""
+        else
+            ($ms | map(select(.id == $w.monitor)) | .[0]) as $m |
+            ($w.at[0]) as $wx | ($w.at[1]) as $wy |
+            ($w.size[0]) as $ww | ($w.size[1]) as $wh |
+            if $m != null then
+                ($m.scale // 1) as $sc |
+                (if (($m.transform // 0) % 2) == 1 then [$m.height, $m.width] else [$m.width, $m.height] end) as $dim |
+                ($m.x) as $mx | ($m.y) as $my |
+                ($mx + (($dim[0] / $sc) | floor)) as $mx2 |
+                ($my + (($dim[1] / $sc) | floor)) as $my2 |
+                ([ $wx, $mx ] | max) as $x1 |
+                ([ $wy, $my ] | max) as $y1 |
+                ([ $wx + $ww, $mx2 ] | min) as $x2 |
+                ([ $wy + $wh, $my2 ] | min) as $y2 |
+                if ($x2 - $x1) > 0 and ($y2 - $y1) > 0 then
+                    "\($x1),\($y1) \($x2 - $x1)x\($y2 - $y1)"
+                else "" end
+            else
+                "\($wx),\($wy) \($ww)x\($wh)"
+            end
+        end
+    ')"
+    if [ -z "$geom" ]; then
+        notify "No active window" "Focus a window first or take a full-screen shot"
+        exit 0
+    fi
+    local file
+    file="$(next_file)"
+    grim -g "$geom" "$file"
+    save_and_notify "$file" "Window screenshot"
+}
+
+capture_delay() {
+    require_cmd grim
+    local secs="${1:-3}"
+    [[ "$secs" =~ ^[0-9]+$ ]] && [ "$secs" -gt 0 ] || secs=3
+    local hint_ms=1400
+    [ "$secs" -le 1 ] && hint_ms=700
+    notify -t "$hint_ms" "Screenshot in ${secs}s" "Open the menu, popup, or screen to capture"
+    sleep "$secs"
+    capture_full
+}
+
+case "$mode" in
+    full)        capture_full ;;
+    full-copy)   capture_full_copy ;;
+    region)      capture_region ;;
+    region-copy) capture_region_copy ;;
+    window)      capture_window ;;
+    delay)       capture_delay "${2:-3}" ;;
+    menu)
+        require_cmd fuzzel
+        choice="$(printf '%s\n' \
+            'Full screen (save + copy)' \
+            'Full screen (copy only)' \
+            'Region (save + copy)' \
+            'Region (copy only)' \
+            'Active window (save + copy)' \
+            'Full screen in 3s (menus / popups)' \
+            'Full screen in 5s (lock screen)' \
+            | fuzzel --dmenu --lines=7 --width=38 --prompt 'shot ' || true)"
+        case "$choice" in
+            'Full screen (save + copy)')          sleep 0.18; capture_full ;;
+            'Full screen (copy only)')            sleep 0.18; capture_full_copy ;;
+            'Region (save + copy)')               capture_region ;;
+            'Region (copy only)')                 capture_region_copy ;;
+            'Active window (save + copy)')        sleep 0.18; capture_window ;;
+            'Full screen in 3s (menus / popups)') capture_delay 3 ;;
+            'Full screen in 5s (lock screen)')    capture_delay 5 ;;
+        esac
+        ;;
+    *)
+        echo "Usage: screenshot [menu|full|full-copy|region|region-copy|window|delay [secs]]" >&2
+        exit 1
+        ;;
+esac
+SHOT_EOF
+
+backup "$HOME/.local/bin/keybinds"
+cat > "$HOME/.local/bin/keybinds" <<'KB_EOF'
+#!/usr/bin/env bash
+# Instant searchable Hyprland keybind cheatsheet (Super + / · Super + ? · Super + F1).
+set -euo pipefail
+
+list_binds() {
+cat <<'EOF'
+[Apps]       Super + Return              Open terminal (kitty)
+[Apps]       Super + D                   App launcher (fuzzel)
+[Apps]       Super + B                   Browser (firefox-esr)
+[Apps]       Super + E                   File manager (thunar)
+[Apps]       Super + Q                   Close active window
+[Apps]       Super + V                   Clipboard history (cliphist)
+[Apps]       Super + N                   Dismiss notification (mako)
+[Apps]       Super + Shift + N           Restore notification (mako)
+[Apps]       Super + /  (or ? / F1)      Open this keybind finder
+[Capture]    Super + S                   Screenshot menu (full / region / window / timer)
+[Capture]    Print  (or Super + Ctrl+S)  Full screenshot -> save + copy
+[Capture]    Super + Print               Full screenshot -> copy only
+[Capture]    Super + Shift + S           Region screenshot -> copy only
+[Capture]    Super + Alt + S             Region screenshot -> save + copy
+[Capture]    Super + Shift + R           Start / stop region recording (~/Videos)
+[Capture]    Super + Ctrl + R            Start / stop full recording (~/Videos)
+[Windows]    Super + H / J / K / L       Move focus left / down / up / right
+[Windows]    Super + Shift + H/J/K/L     Move active window
+[Windows]    Super + Ctrl + H/J/K/L      Resize window (40px steps, repeat)
+[Windows]    Super + Left / Right drag   Move / resize floating window
+[Windows]    Super + F                   Fullscreen (hides Waybar)
+[Windows]    Super + M                   Maximize (keeps Waybar & gaps)
+[Windows]    Super + Shift + Space       Toggle floating / tiling
+[Windows]    Super + C                   Center floating window
+[Windows]    Super + P                   Toggle pseudotile
+[Windows]    Super + Y                   Pin floating window (all workspaces)
+[Windows]    Super + T                   Toggle split direction
+[Windows]    Super + G / Super+Shift+G   Toggle tab group / next tab
+[Workspaces] Super + 1..0                Switch to workspace 1-10
+[Workspaces] Super + Shift + 1..0        Send window to workspace 1-10
+[Workspaces] Super + Tab                 Switch to previous workspace
+[Workspaces] Super + [  /  Super + ]     Previous / next workspace
+[Workspaces] Super + Scroll              Previous / next workspace
+[Workspaces] 3-finger horizontal swipe   Switch workspace (touchpad)
+[Workspaces] Super + -                   Toggle scratchpad
+[Workspaces] Super + Shift + -           Send window to scratchpad
+[Switch]     Alt + Tab  (+ Shift / Esc)  MRU window switcher (hold Alt)
+[Switch]     Super + Shift + Tab         Searchable window menu (all workspaces)
+[Switch]     Super + W                   Cycle windows on current workspace
+[Media]      Volume / Mute / Mic         Audio controls with OSD popup
+[Media]      Brightness Up / Down        Backlight control with OSD popup
+[Media]      Play / Next / Previous      Media transport (playerctl)
+[Power]      Super + X                   Power dock (l Lock · s Suspend · e Exit · r Reboot · p Off)
+[Power]      Super + Escape              Lock screen immediately (hyprlock)
+[Power]      Super + Shift + Escape      Suspend immediately
+[Power]      Super + Ctrl+Shift+Escape   Shut down immediately (no confirm)
+[Power]      Super + Shift + E           Log out immediately
+[Firewall]   fuzzel > Firewall Config    Open gufw via Wayland wrapper (gufw-wayland)
+[Firewall]   Waybar tray > OpenSnitch    Outbound per-app firewall & rules
+EOF
+}
+
+if command -v fuzzel >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    list_binds | fuzzel --dmenu --width=76 --lines=18 --prompt 'keys ' >/dev/null || true
+else
+    list_binds
+fi
+KB_EOF
+
 backup "$HOME/.local/bin/power-menu-daemon"
 cat > "$HOME/.local/bin/power-menu-daemon" <<'PWRD_EOF'
 #!/usr/bin/python3
@@ -2141,7 +2399,7 @@ gsettings set org.gnome.desktop.interface cursor-theme 'Adwaita'
 gsettings set org.gnome.desktop.interface cursor-size 24
 THEME_EOF
 
-chmod +x "$HOME"/.local/bin/{osd,battery-notify,rec-toggle,power-menu-daemon,power-menu,apply-theme}
+chmod +x "$HOME"/.local/bin/{osd,battery-notify,rec-toggle,screenshot,keybinds,power-menu-daemon,power-menu,apply-theme}
 
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
     pkill -f "$HOME/.local/bin/power-menu-daemon" 2>/dev/null || true
