@@ -37,8 +37,9 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("sh -c '$HOME/.local/bin/apply-theme'")
     hl.exec_cmd("sh -c '$HOME/.local/bin/battery-notify'")
     hl.exec_cmd("sh -c '$HOME/.local/bin/alttab-daemon'")
+    hl.exec_cmd("sh -c '$HOME/.local/bin/power-menu-daemon'")
+    hl.exec_cmd("sh -c 'command -v opensnitch-ui >/dev/null 2>&1 && ! pgrep -u \"$(id -un)\" -f \"[b]in/opensnitch-ui\" >/dev/null 2>&1 && sleep 2 && exec env QT_QPA_PLATFORMTHEME=qt5ct opensnitch-ui'")
     hl.exec_cmd("wl-paste --watch cliphist store")
-    hl.exec_cmd("sh -c 'command -v opensnitch-ui >/dev/null 2>&1 && sleep 2 && exec env QT_QPA_PLATFORMTHEME=qt5ct opensnitch-ui'")
     hl.exec_cmd("sh -c 'if [ -f ~/Pictures/wall.png ]; then exec swaybg -i ~/Pictures/wall.png -m fit -c \"#1e1e2e\"; elif [ -f ~/Pictures/wall.jpg ]; then exec swaybg -i ~/Pictures/wall.jpg -m fill -c \"#1e1e2e\"; elif [ -f ~/Pictures/wall.jpeg ]; then exec swaybg -i ~/Pictures/wall.jpeg -m fill -c \"#1e1e2e\"; else exec swaybg -c \"#1e1e2e\"; fi'")
 end)
 
@@ -77,19 +78,21 @@ hl.animation({ leaf = "workspaces", enabled = true, speed = 3, bezier = "smooth"
 hl.layer_rule({ match = { namespace = "power-menu" }, no_anim = true })
 hl.layer_rule({ match = { namespace = "alttab" }, no_anim = true })
 
--- OpenSnitch (Qt UI, class "opensnitch_ui"): never tile its windows.
-hl.window_rule({ name = "opensnitch-float", match = { class = "^(opensnitch_ui)$" }, float = true })
+-- OpenSnitch (Qt5 UI, class "opensnitch_ui" or "opensnitch-ui"): never tile its windows.
+hl.window_rule({ name = "opensnitch-float", match = { class = "^(opensnitch[_-]ui)$" }, float = true })
 -- The connection prompt (title "OpenSnitch"): keep its own compact size, park it
 -- top-right under waybar and show it on every workspace. The stats window
 -- ("OpenSnitch Network Statistics") does not match and just floats normally.
 -- Fallback if the corner placement misbehaves: replace `move = ...` with `center = true`.
 hl.window_rule({
     name = "opensnitch-prompt",
-    match = { class = "^(opensnitch_ui)$", title = "^OpenSnitch( v[0-9.]+)?$" },
+    match = { class = "^(opensnitch[_-]ui)$", title = "^OpenSnitch( v[0-9.]+)?$" },
     float = true,
     pin = true,
     move = { "monitor_w - window_w - 14", 52 },
 })
+-- gufw (GTK3 firewall GUI): float centered instead of stretching across the tile layout.
+hl.window_rule({ name = "gufw-float", match = { class = "^(gufw(\\.py)?|Gufw)$" }, float = true, center = true })
 
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 
@@ -266,9 +269,6 @@ for _pat in (
     "/usr/local/lib*/libgtk4-layer-shell*.so*",
 ):
     _candidates.extend(sorted(glob.glob(_pat), key=len))
-_found = ctypes.util.find_library("gtk4-layer-shell")
-if _found:
-    _candidates.append(_found)
 _candidates.extend(["libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so"])
 
 for _lib in dict.fromkeys(_candidates):
@@ -278,6 +278,14 @@ for _lib in dict.fromkeys(_candidates):
         break
     except OSError as exc:
         _errs.append(f"{_lib}: {exc}")
+if not _loaded:
+    _found = ctypes.util.find_library("gtk4-layer-shell")
+    if _found:
+        try:
+            CDLL(_found, mode=RTLD_GLOBAL)
+            _loaded = True
+        except OSError as exc:
+            _errs.append(f"{_found}: {exc}")
 if not _loaded:
     print("alttab-daemon: could not load libgtk4-layer-shell:", file=sys.stderr)
     for _e in _errs:
@@ -967,9 +975,25 @@ export GTK_THEME="Adwaita:dark"
 export XDG_CONFIG_HOME="/etc/greetd"
 export XCURSOR_THEME="Adwaita"
 export XCURSOR_SIZE="24"
-exec gtkgreet -s /etc/greetd/gtkgreet.css
+log="/dev/null"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/gtkgreet.log"
+fi
+exec gtkgreet -s /etc/greetd/gtkgreet.css >"$log" 2>&1
 RICE_EOF
 chmod +x "$C/greetd/launch-greeter"
+
+backup "$C/greetd/launch-cage"
+cat > "$C/greetd/launch-cage" <<'RICE_EOF'
+#!/bin/sh
+# Silence cage / wlroots / GTK stderr so warnings never flash on VT1 between login and Hyprland
+log="/dev/null"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/cage-greeter.log"
+fi
+exec cage -s -d -- /etc/greetd/launch-greeter >"$log" 2>&1
+RICE_EOF
+chmod +x "$C/greetd/launch-cage"
 
 backup "$C/greetd/config.toml"
 cat > "$C/greetd/config.toml" <<'RICE_EOF'
@@ -977,7 +1001,7 @@ cat > "$C/greetd/config.toml" <<'RICE_EOF'
 vt = 1
 
 [default_session]
-command = "cage -s -d -- /etc/greetd/launch-greeter"
+command = "/etc/greetd/launch-cage"
 user = "_greetd"
 RICE_EOF
 
@@ -1008,6 +1032,7 @@ if [ -x /usr/local/bin/start-hyprland-quiet ]; then
     sudo chmod 0644 /etc/greetd/environments
 fi
 sudo install -m 0755 "$C/launch-greeter" /etc/greetd/launch-greeter
+sudo install -m 0755 "$C/launch-cage" /etc/greetd/launch-cage
 sudo tee /etc/greetd/gtk-3.0/settings.ini >/dev/null <<'GTKINI_EOF'
 [Settings]
 gtk-application-prefer-dark-theme=1
@@ -1051,7 +1076,7 @@ sudo tee /etc/greetd/config.toml >/dev/null <<EOF
 vt = 1
 
 [default_session]
-command = "cage -s -d -- /etc/greetd/launch-greeter"
+command = "/etc/greetd/launch-cage"
 user = "${GREETD_USER}"
 EOF
 sudo chmod 0644 /etc/greetd/config.toml
@@ -1299,25 +1324,79 @@ else
 fi
 REC_EOF
 
-backup "$HOME/.local/bin/power-menu"
-cat > "$HOME/.local/bin/power-menu" <<'PWR_EOF'
+backup "$HOME/.local/bin/power-menu-daemon"
+cat > "$HOME/.local/bin/power-menu-daemon" <<'PWRD_EOF'
 #!/usr/bin/python3
-"""Minimal Catppuccin Mocha power dock (GTK4 + gtk4-layer-shell).
+"""Persistent GTK4 + gtk4-layer-shell Catppuccin Mocha power dock daemon (0% idle CPU).
 
-Reuses the exact GTK4/layer-shell stack already installed for alttab-daemon.
-Press Super+X again (or Esc / q / click backdrop) to dismiss.
+Pre-initializes GTK4, CSS, layer-shell surface, and Papirus-Dark icons once at login
+so pressing Super+X opens the dock immediately via FIFO with zero Python/GTK startup lag.
 Shortcuts: l Lock · s Suspend · e Log out · r Reboot · p Shut down
-Automatically falls back to tight fuzzel (--lines=5) if layer-shell is absent.
 """
 from ctypes import CDLL, RTLD_GLOBAL
 import ctypes.util
+import fcntl
 import glob
 import os
 import pwd
+import select
 import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
+
+# Preload libgtk4-layer-shell before importing gi (required for Wayland interposition).
+# Try direct library paths first; only invoke ctypes.util.find_library (forks ldconfig) if needed.
+_loaded = False
+_errs = []
+_candidates = []
+for _pat in (
+    "/usr/lib/*/libgtk4-layer-shell*.so*",
+    "/usr/lib/libgtk4-layer-shell*.so*",
+    "/lib/*/libgtk4-layer-shell*.so*",
+    "/usr/local/lib*/libgtk4-layer-shell*.so*",
+):
+    _candidates.extend(sorted(glob.glob(_pat), key=len))
+_candidates.extend(["libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so"])
+
+for _lib in dict.fromkeys(_candidates):
+    try:
+        CDLL(_lib, mode=RTLD_GLOBAL)
+        _loaded = True
+        break
+    except OSError as exc:
+        _errs.append(f"{_lib}: {exc}")
+if not _loaded:
+    _found = ctypes.util.find_library("gtk4-layer-shell")
+    if _found:
+        try:
+            CDLL(_found, mode=RTLD_GLOBAL)
+            _loaded = True
+        except OSError as exc:
+            _errs.append(f"{_found}: {exc}")
+if not _loaded:
+    print("power-menu-daemon: could not load libgtk4-layer-shell:", file=sys.stderr)
+    for _e in _errs:
+        print(f"  {_e}", file=sys.stderr)
+    raise SystemExit(1)
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Gtk4LayerShell as LayerShell
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/power-menu-{os.getuid()}"
+os.makedirs(RUNTIME, mode=0o700, exist_ok=True)
+FIFO = os.path.join(RUNTIME, "power-menu.fifo")
+LOCK = os.path.join(RUNTIME, "power-menu-daemon.lock")
+
+_lock_fd = open(LOCK, "w")
+try:
+    fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    raise SystemExit(0)
 
 
 def _current_user():
@@ -1330,103 +1409,29 @@ def _logout_cmd():
     return ["loginctl", "terminate-user", _current_user()]
 
 
-def _fallback_fuzzel():
-    try:
-        p = subprocess.run(
-            ["fuzzel", "--dmenu", "--lines=5", "--width=22", "--prompt", "power "],
-            input="Lock\nSuspend\nLog out\nReboot\nShut down\n",
-            text=True,
-            capture_output=True,
-        )
-    except FileNotFoundError:
-        return None
-    choice = p.stdout.strip()
-    if choice == "Lock":
-        return ["loginctl", "lock-session"]
-    if choice == "Suspend":
-        return ["systemctl", "suspend"]
-    if choice == "Log out":
-        return _logout_cmd()
-    if choice in ("Reboot", "Shut down"):
-        c = subprocess.run(
-            ["fuzzel", "--dmenu", "--lines=2", "--width=22", "--prompt", f"{choice}? "],
-            input="No\nYes\n",
-            text=True,
-            capture_output=True,
-        )
-        if c.stdout.strip() == "Yes":
-            return ["systemctl", "reboot" if choice == "Reboot" else "poweroff"]
-    return None
+def _spawn_cmd(cmd):
+    if cmd:
+        try:
+            subprocess.Popen(
+                cmd,
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            print(f"power-menu-daemon: failed to run {cmd}: {exc}", file=sys.stderr, flush=True)
+    return GLib.SOURCE_REMOVE
 
 
-def _run_cmd(cmd):
+def _schedule_cmd(cmd):
     if not cmd:
         return
-    # Give Hyprland a moment to unmap the overlay before hyprlock captures screenshot
+    # Give Hyprland a moment to unmap the overlay before hyprlock captures its screenshot
     if cmd[:2] == ["loginctl", "lock-session"]:
-        time.sleep(0.15)
-    subprocess.Popen(
-        cmd,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
-# Single-instance toggle: running power-menu while open dismisses it
-_runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/power-menu-{os.getuid()}"
-os.makedirs(_runtime, mode=0o700, exist_ok=True)
-_pid_file = os.path.join(_runtime, "power-menu.pid")
-_my_pid = os.getpid()
-
-if os.path.exists(_pid_file):
-    try:
-        with open(_pid_file, "r", encoding="utf-8") as _pf:
-            _old = int(_pf.read().strip())
-        if _old != _my_pid:
-            with open(f"/proc/{_old}/cmdline", "rb") as _cf:
-                if b"power-menu" in _cf.read():
-                    os.kill(_old, signal.SIGTERM)
-                    raise SystemExit(0)
-    except (OSError, ValueError):
-        pass
-
-# Preload libgtk4-layer-shell before importing gi (required for Wayland interposition)
-_loaded = False
-_candidates = []
-for _pat in (
-    "/usr/lib/*/libgtk4-layer-shell*.so*",
-    "/usr/lib/libgtk4-layer-shell*.so*",
-    "/lib/*/libgtk4-layer-shell*.so*",
-    "/usr/local/lib*/libgtk4-layer-shell*.so*",
-):
-    _candidates.extend(sorted(glob.glob(_pat), key=len))
-_found = ctypes.util.find_library("gtk4-layer-shell")
-if _found:
-    _candidates.append(_found)
-_candidates.extend(["libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so"])
-
-for _lib in dict.fromkeys(_candidates):
-    try:
-        CDLL(_lib, mode=RTLD_GLOBAL)
-        _loaded = True
-        break
-    except OSError:
-        continue
-
-if not _loaded:
-    _run_cmd(_fallback_fuzzel())
-    raise SystemExit(0)
-
-try:
-    import gi
-    gi.require_version("Gtk", "4.0")
-    gi.require_version("Gtk4LayerShell", "1.0")
-    from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell as LayerShell
-except (ImportError, ValueError):
-    _run_cmd(_fallback_fuzzel())
-    raise SystemExit(0)
+        GLib.timeout_add(120, _spawn_cmd, cmd)
+    else:
+        _spawn_cmd(cmd)
 
 
 CSS = """
@@ -1574,16 +1579,16 @@ ACTIONS = [
 ]
 
 
-class PowerMenu:
+class PowerMenuDaemon:
     def __init__(self, app):
         self.app = app
         self.idx = None
         self.confirm_action = None
         self.confirm_idx = None
-        self.pending_cmd = None
         self._closing = False
         self._opacity = 0.0
         self._fade_id = 0
+        self._stop = False
         self.tiles = []
 
         settings = Gtk.Settings.get_default()
@@ -1606,22 +1611,14 @@ class PowerMenu:
         self.win = Gtk.Window(application=app)
         self.win.add_css_class("pwr-win")
         self.win.set_decorated(False)
+        self.win.set_hide_on_close(True)
+        self.win.connect("close-request", self._on_close_request)
         # Keep resizable=True (default) when all 4 layer-shell edges are anchored so
-        # GTK4 accepts the compositor's fullscreen configure size instead of clamping
-        # to dock dimensions and snapping into a corner or flashing on map.
+        # GTK4 accepts the compositor's fullscreen configure size instead of clamping.
 
         LayerShell.init_for_window(self.win)
-        LayerShell.set_layer(self.win, LayerShell.Layer.OVERLAY)
-        LayerShell.set_keyboard_mode(self.win, LayerShell.KeyboardMode.EXCLUSIVE)
         LayerShell.set_namespace(self.win, "power-menu")
-        LayerShell.set_exclusive_zone(self.win, -1)
-        for edge in (
-            LayerShell.Edge.TOP,
-            LayerShell.Edge.BOTTOM,
-            LayerShell.Edge.LEFT,
-            LayerShell.Edge.RIGHT,
-        ):
-            LayerShell.set_anchor(self.win, edge, True)
+        self._apply_layer_props(LayerShell.KeyboardMode.NONE)
 
         self.backdrop = Gtk.CenterBox(orientation=Gtk.Orientation.VERTICAL)
         self.backdrop.add_css_class("pwr-backdrop")
@@ -1738,9 +1735,37 @@ class PowerMenu:
         click_ctrl.connect("pressed", self._on_backdrop_click)
         self.win.add_controller(click_ctrl)
 
-        self.backdrop.set_opacity(0.0)
-        self.win.present()
-        self._start_fade(1.0, 0.14)
+        # Create/open private command FIFO only after the UI is ready to show immediately
+        try:
+            st = os.lstat(FIFO)
+            is_fifo = stat.S_ISFIFO(st.st_mode)
+        except FileNotFoundError:
+            is_fifo = False
+        if not is_fifo:
+            try:
+                os.unlink(FIFO)
+            except FileNotFoundError:
+                pass
+            os.mkfifo(FIFO, 0o600)
+
+        self.fd = os.open(FIFO, os.O_RDWR | os.O_NONBLOCK)
+        threading.Thread(target=self._fifo_loop, daemon=True).start()
+
+    def _apply_layer_props(self, kb_mode):
+        LayerShell.set_layer(self.win, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(self.win, kb_mode)
+        LayerShell.set_exclusive_zone(self.win, -1)
+        for edge in (
+            LayerShell.Edge.TOP,
+            LayerShell.Edge.BOTTOM,
+            LayerShell.Edge.LEFT,
+            LayerShell.Edge.RIGHT,
+        ):
+            LayerShell.set_anchor(self.win, edge, True)
+
+    def _on_close_request(self, _win):
+        self.hide_menu(instant=True)
+        return True
 
     def _make_icon(self, names, fallback_text, size):
         for name in names:
@@ -1752,10 +1777,13 @@ class PowerMenu:
         lbl.set_size_request(size, size)
         return lbl
 
-    def _start_fade(self, target, duration, on_done=None):
+    def _cancel_fade(self):
         if self._fade_id:
             GLib.source_remove(self._fade_id)
             self._fade_id = 0
+
+    def _start_fade(self, target, duration, on_done=None):
+        self._cancel_fade()
         start_op = self._opacity
         if duration <= 0 or abs(target - start_op) < 0.001:
             self._opacity = target
@@ -1778,6 +1806,102 @@ class PowerMenu:
             return GLib.SOURCE_CONTINUE
 
         self._fade_id = GLib.timeout_add(16, _step)
+
+    def _reset_state(self):
+        self.confirm_action = None
+        self._select(None)
+        self._select_confirm(None)
+        self.stack.set_transition_duration(0)
+        self.stack.set_visible_child_name("menu")
+        self.stack.set_transition_duration(110)
+
+    def show_menu(self):
+        self._cancel_fade()
+        self._closing = False
+        self._reset_state()
+        self._apply_layer_props(LayerShell.KeyboardMode.EXCLUSIVE)
+        self._opacity = 1.0
+        self.backdrop.set_opacity(1.0)
+        self.win.set_visible(True)
+        self.win.present()
+
+    def hide_menu(self, cmd=None, instant=False):
+        if self._closing and cmd is None:
+            return
+        self._closing = True
+        self._cancel_fade()
+
+        def _done():
+            self.win.set_visible(False)
+            LayerShell.set_keyboard_mode(self.win, LayerShell.KeyboardMode.NONE)
+            self._closing = False
+            self._opacity = 0.0
+            self._reset_state()
+            if cmd is not None:
+                _schedule_cmd(cmd)
+
+        if instant or cmd is not None or not self.win.get_mapped():
+            _done()
+            return
+        dur = max(0.03, 0.07 * self._opacity)
+        self._start_fade(0.0, dur, on_done=_done)
+
+    def handle(self, cmd):
+        if cmd == "toggle":
+            if self.win.get_visible() and not self._closing:
+                self.hide_menu()
+            else:
+                self.show_menu()
+        elif cmd == "show":
+            self.show_menu()
+        elif cmd == "hide":
+            self.hide_menu()
+        return GLib.SOURCE_REMOVE
+
+    def shutdown(self):
+        self._stop = True
+        self._cancel_fade()
+        try:
+            self.win.set_visible(False)
+        except Exception:
+            pass
+        if getattr(self, "fd", -1) >= 0:
+            fd = self.fd
+            self.fd = -1
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(FIFO)
+        except OSError:
+            pass
+
+    def _fifo_loop(self):
+        buf = ""
+        while not self._stop:
+            fd = self.fd
+            if fd < 0:
+                break
+            try:
+                select.select([fd], [], [], 1.0)
+            except (OSError, ValueError):
+                break
+            while not self._stop:
+                try:
+                    chunk = os.read(fd, 4096)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    return
+                if not chunk:
+                    break
+                buf += chunk.decode("utf-8", "ignore")
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    cmd = line.strip()
+                    if cmd:
+                        GLib.idle_add(self.handle, cmd)
 
     def _select(self, idx):
         if idx is None:
@@ -1819,7 +1943,7 @@ class PowerMenu:
             return
         label, key, icons, tone, needs_confirm, cmd_fn = ACTIONS[idx]
         if not needs_confirm:
-            self._close_with(cmd_fn())
+            self.hide_menu(cmd=cmd_fn(), instant=True)
             return
         self.confirm_action = (label, tone, cmd_fn)
         while True:
@@ -1853,24 +1977,7 @@ class PowerMenu:
         if self._closing or self.confirm_action is None:
             return
         _label, _tone, cmd_fn = self.confirm_action
-        self._close_with(cmd_fn())
-
-    def _close_with(self, cmd=None):
-        if self._closing:
-            return
-        self._closing = True
-        self.pending_cmd = cmd
-        if not self.win.get_mapped():
-            self.win.set_visible(False)
-            self.app.quit()
-            return
-        dur = max(0.04, 0.13 * self._opacity)
-
-        def _done():
-            self.win.set_visible(False)
-            self.app.quit()
-
-        self._start_fade(0.0, dur, on_done=_done)
+        self.hide_menu(cmd=cmd_fn(), instant=True)
 
     def _on_backdrop_click(self, _gesture, _n_press, x, y):
         if self._closing:
@@ -1878,14 +1985,14 @@ class PowerMenu:
         picked = self.win.pick(x, y, Gtk.PickFlags.DEFAULT)
         if picked is not None and (picked is self.dock or picked.is_ancestor(self.dock)):
             return
-        self._close_with(None)
+        self.hide_menu()
 
     def _on_key(self, _ctrl, keyval, _keycode, _state):
         if self._closing:
             return True
         low = Gdk.keyval_to_lower(keyval)
         if self.confirm_action is not None:
-            if keyval in (Gdk.KEY_Escape,) or low in (ord("n"), ord("q")):
+            if keyval == Gdk.KEY_Escape or low in (ord("n"), ord("q")):
                 self._leave_confirm()
                 return True
             if low == ord("y"):
@@ -1903,7 +2010,7 @@ class PowerMenu:
             return False
 
         if keyval == Gdk.KEY_Escape or low == ord("q"):
-            self._close_with(None)
+            self.hide_menu()
             return True
         if keyval in (Gdk.KEY_Left, Gdk.KEY_ISO_Left_Tab):
             self._select((len(self.tiles) - 1) if self.idx is None else (self.idx - 1))
@@ -1926,35 +2033,101 @@ class PowerMenu:
 
 
 def main():
-    with open(_pid_file, "w", encoding="utf-8") as pf:
-        pf.write(str(_my_pid))
-    holder = {"menu": None}
-    app = Gtk.Application()
-    app.connect("activate", lambda a: holder.__setitem__("menu", PowerMenu(a)))
-    def _on_sigterm():
-        menu = holder["menu"]
-        if menu is not None:
-            menu._close_with(None)
-        else:
-            app.quit()
+    app = Gtk.Application(
+        application_id="org.t480.powermenu",
+        flags=Gio.ApplicationFlags.NON_UNIQUE,
+    )
+    holder = {"daemon": None}
+
+    def _on_activate(a):
+        a.hold()
+        holder["daemon"] = PowerMenuDaemon(a)
+
+    def _on_signal():
+        d = holder["daemon"]
+        if d is not None:
+            d.shutdown()
+        app.quit()
         return GLib.SOURCE_REMOVE
 
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _on_sigterm)
+    app.connect("activate", _on_activate)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _on_signal)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _on_signal)
     try:
         app.run(None)
     finally:
-        try:
-            with open(_pid_file, "r", encoding="utf-8") as pf:
-                if pf.read().strip() == str(_my_pid):
-                    os.unlink(_pid_file)
-        except OSError:
-            pass
-    if holder["menu"] is not None:
-        _run_cmd(holder["menu"].pending_cmd)
+        d = holder["daemon"]
+        if d is not None:
+            d.shutdown()
 
 
 if __name__ == "__main__":
     main()
+PWRD_EOF
+
+backup "$HOME/.local/bin/power-menu"
+cat > "$HOME/.local/bin/power-menu" <<'PWR_EOF'
+#!/usr/bin/env bash
+# Instant FIFO client for power-menu-daemon (auto-starts daemon; falls back to tight fuzzel).
+cmd="${1:-toggle}"
+dir="${XDG_RUNTIME_DIR:-/tmp/power-menu-$(id -u)}"
+fifo="$dir/power-menu.fifo"
+lock="$dir/power-menu-daemon.lock"
+
+# Hot path: daemon already running -> signal FIFO and exit in a few milliseconds
+if [ -p "$fifo" ] && [ -e "$lock" ] && ! ( exec 8<"$lock" && flock -n 8 ) 2>/dev/null; then
+    if timeout 1 sh -c 'printf "%s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null; then
+        exit 0
+    fi
+fi
+
+# Cold path: start daemon once if not already alive
+mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
+dpid=""
+if [ ! -e "$lock" ] || ( exec 8<"$lock" && flock -n 8 ) 2>/dev/null; then
+    rm -f "$fifo"
+    setsid "$HOME/.local/bin/power-menu-daemon" >"$dir/power-menu-daemon.log" 2>&1 </dev/null &
+    dpid=$!
+fi
+
+for ((i = 0; i < 60; i++)); do
+    [ -p "$fifo" ] && break
+    if [ -n "$dpid" ] && ! kill -0 "$dpid" 2>/dev/null; then
+        break
+    fi
+    sleep 0.025
+done
+
+if [ -p "$fifo" ] && timeout 1 sh -c 'printf "%s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null; then
+    exit 0
+fi
+
+# Fallback when gtk4-layer-shell is unavailable
+command -v fuzzel >/dev/null 2>&1 || exit 1
+choice="$(printf 'Lock\nSuspend\nLog out\nReboot\nShut down\n' \
+    | fuzzel --dmenu --lines=5 --width=22 --prompt 'power ' || true)"
+case "$choice" in
+    Lock)
+        sleep 0.12
+        exec loginctl lock-session
+        ;;
+    Suspend)
+        exec systemctl suspend
+        ;;
+    "Log out")
+        if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+            exec hyprctl dispatch 'hl.dsp.exit()'
+        fi
+        exec loginctl terminate-user "${USER:-$(id -un)}"
+        ;;
+    Reboot|"Shut down")
+        confirm="$(printf 'No\nYes\n' \
+            | fuzzel --dmenu --lines=2 --width=22 --prompt "$choice? " || true)"
+        if [ "$confirm" = "Yes" ]; then
+            [ "$choice" = "Reboot" ] && exec systemctl reboot || exec systemctl poweroff
+        fi
+        ;;
+esac
 PWR_EOF
 
 backup "$HOME/.local/bin/apply-theme"
@@ -1968,7 +2141,24 @@ gsettings set org.gnome.desktop.interface cursor-theme 'Adwaita'
 gsettings set org.gnome.desktop.interface cursor-size 24
 THEME_EOF
 
-chmod +x "$HOME"/.local/bin/{osd,battery-notify,rec-toggle,power-menu,apply-theme}
+chmod +x "$HOME"/.local/bin/{osd,battery-notify,rec-toggle,power-menu-daemon,power-menu,apply-theme}
+
+if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+    pkill -f "$HOME/.local/bin/power-menu-daemon" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        pgrep -f "$HOME/.local/bin/power-menu-daemon" >/dev/null || break
+        sleep 0.05
+    done
+    pwr_runtime="${XDG_RUNTIME_DIR:-/tmp/power-menu-$(id -u)}"
+    mkdir -p "$pwr_runtime" && chmod 700 "$pwr_runtime" 2>/dev/null || true
+    rm -f "$pwr_runtime/power-menu.fifo" "$pwr_runtime/power-menu.pid"
+    setsid "$HOME/.local/bin/power-menu-daemon" >"$pwr_runtime/power-menu-daemon.log" 2>&1 </dev/null &
+    sleep 0.4
+    if ! pgrep -f "$HOME/.local/bin/power-menu-daemon" >/dev/null; then
+        echo "Warning: power-menu-daemon failed to start (fuzzel fallback will be used). Log:"
+        cat "$pwr_runtime/power-menu-daemon.log" 2>/dev/null || true
+    fi
+fi
 
 # ---- GTK 3 & GTK 4 settings (Papirus-Dark icons + dark theme immediately) ----
 for d in "$C/gtk-3.0" "$C/gtk-4.0"; do
@@ -2061,13 +2251,15 @@ cat > "$HOME/.local/bin/apply-bootsplash" <<'BS_EOF'
 #   STYLE=ring|dots|bar
 #   BG=mocha|crust|black|wallpaper   BG_IMAGE=/path/to/wall.png
 #   LOGO=emblem|takkun|none|custom|/path/to/logo.png   (custom reads ~/.config/plymouth/logo.png)
-#   FADE=1|0   HIDE_GRUB=1|0
+#   FADE=black|bgrt|0   (default: black for clean GRUB boot; use bgrt with setup-zeroblink-boot.sh / systemd-boot; 1 = alias for black)
+#   HIDE_GRUB=1|0
 # To completely revert everything:
 #   ~/.local/bin/apply-bootsplash --uninstall
 set -euo pipefail
 
 STAMP="$(date +%s)"
 THEME_DIR="/usr/share/plymouth/themes/catppuccin-mocha"
+BACKUP_DIR="/var/backups/t480-bootsplash"
 
 if [ "${1:-}" = "--uninstall" ] || [ "${1:-}" = "uninstall" ]; then
     echo "Removing Catppuccin Mocha Plymouth splash and restoring default boot settings..."
@@ -2087,13 +2279,40 @@ if [ "${1:-}" = "--uninstall" ] || [ "${1:-}" = "uninstall" ]; then
     fi
     sudo rm -f /usr/local/bin/start-hyprland-quiet
 
+    # Restore original /etc/grub.d/10_linux only if our patch marker is still present
+    # (never downgrade a newer file replaced by an apt upgrade of grub-common)
+    if [ -f /etc/grub.d/10_linux ] && grep -q 't480-bootsplash' /etc/grub.d/10_linux; then
+        if [ -f "$BACKUP_DIR/10_linux.orig" ]; then
+            sudo install -m 0755 -o root -g root "$BACKUP_DIR/10_linux.orig" /etc/grub.d/10_linux
+        else
+            sudo /usr/bin/python3 - <<'GRUB10_UNDO'
+import re
+p = "/etc/grub.d/10_linux"
+txt = open(p, "r", encoding="utf-8").read()
+txt = re.sub(r'^quiet_boot="1"[ \t]*# t480-bootsplash$', 'quiet_boot="0"', txt, flags=re.M)
+txt = re.sub(r'^([ \t]*)# t480-bootsplash: ', r'\1', txt, flags=re.M)
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+GRUB10_UNDO
+            sudo chmod 0755 /etc/grub.d/10_linux
+        fi
+    fi
+    sudo rm -f "$BACKUP_DIR/10_linux.orig"
+
     if [ -f /etc/default/grub ]; then
         sudo cp /etc/default/grub "/etc/default/grub.bak-${STAMP}"
         sudo /usr/bin/python3 - <<'GRUB_UNDO'
 import re, sys
 path = sys.argv[1] if len(sys.argv) > 1 else "/etc/default/grub"
 txt = open(path, "r", encoding="utf-8").read()
-drop = {"splash", "loglevel=3", "systemd.show_status=auto", "rd.udev.log_level=3", "vt.global_cursor_default=0"}
+drop = {
+    "splash",
+    "loglevel=3",
+    "systemd.show_status=auto",
+    "rd.udev.log_level=3",
+    "udev.log_level=3",
+    "vt.global_cursor_default=0",
+}
 def clean_cmdline(m):
     q = m.group(1)
     tokens = [t for t in m.group(2).split() if t not in drop]
@@ -2102,15 +2321,33 @@ def clean_cmdline(m):
     return f"GRUB_CMDLINE_LINUX_DEFAULT={q}{' '.join(tokens)}{q}"
 txt = re.sub(r'''^GRUB_CMDLINE_LINUX_DEFAULT=(["'])(.*?)\1''', clean_cmdline, txt, count=1, flags=re.M)
 txt = re.sub(r'^GRUB_HIDDEN_TIMEOUT_QUIET=.*\n?', '', txt, flags=re.M)
-if re.search(r'''^GRUB_TIMEOUT_STYLE=["']?hidden["']?\s*$''', txt, re.M):
+txt = re.sub(r'''^GRUB_GFXPAYLOAD_LINUX=["']?keep["']?[ \t]*\n?''', '', txt, flags=re.M)
+txt = re.sub(r'''^GRUB_TERMINAL_OUTPUT=["']?console["']?[ \t]*\n?''', '', txt, flags=re.M)
+if re.search(r'''^GRUB_TIMEOUT_STYLE=["']?hidden["']?[ \t]*$''', txt, re.M):
     txt = re.sub(r'^GRUB_TIMEOUT_STYLE=.*$', 'GRUB_TIMEOUT_STYLE=menu', txt, count=1, flags=re.M)
-    if re.search(r'''^GRUB_TIMEOUT=["']?[01]["']?\s*$''', txt, re.M):
+    if re.search(r'''^GRUB_TIMEOUT=["']?[01]["']?[ \t]*$''', txt, re.M):
         txt = re.sub(r'^GRUB_TIMEOUT=.*$', 'GRUB_TIMEOUT=5', txt, count=1, flags=re.M)
 with open(path, "w", encoding="utf-8") as f:
     f.write(txt)
 GRUB_UNDO
         sudo update-grub
     fi
+
+    # Restore original /etc/plymouth/plymouthd.conf (removes ShowDelay=0 override)
+    if [ -f "$BACKUP_DIR/plymouthd.conf.orig" ]; then
+        sudo install -m 0644 -o root -g root "$BACKUP_DIR/plymouthd.conf.orig" /etc/plymouth/plymouthd.conf
+        sudo rm -f "$BACKUP_DIR/plymouthd.conf.orig"
+    elif [ -f /etc/plymouth/plymouthd.conf ]; then
+        sudo /usr/bin/python3 - <<'PLY_UNDO'
+import re
+p = "/etc/plymouth/plymouthd.conf"
+txt = open(p, "r", encoding="utf-8").read()
+txt = re.sub(r'^[ \t]*ShowDelay=0[ \t]*\n?', '', txt, flags=re.M)
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+PLY_UNDO
+    fi
+    sudo rmdir --ignore-fail-on-non-empty "$BACKUP_DIR" 2>/dev/null || true
 
     sudo rm -rf "$THEME_DIR"
     if command -v plymouth-set-default-theme >/dev/null 2>&1; then
@@ -2124,11 +2361,16 @@ STYLE="${STYLE:-ring}"
 BG="${BG:-crust}"
 BG_IMAGE="${BG_IMAGE:-}"
 LOGO="${LOGO:-takkun}"
-FADE="${FADE:-1}"
+FADE="${FADE:-black}"
 HIDE_GRUB="${HIDE_GRUB:-1}"
 ACCENT="cba6f7"
 SECONDARY="89b4fa"
 TERTIARY="f5c2e7"
+
+# Accept legacy FADE=1 as alias for FADE=black
+if [ "$FADE" = "1" ]; then
+    FADE="black"
+fi
 
 case "$STYLE" in
     ring|dots|bar) ;;
@@ -2139,8 +2381,8 @@ case "$BG" in
     *) echo "Invalid BG '$BG'. Use: mocha, crust, black, or wallpaper." >&2; exit 1 ;;
 esac
 case "$FADE" in
-    0|1) ;;
-    *) echo "Invalid FADE '$FADE'. Use: 0 or 1." >&2; exit 1 ;;
+    bgrt|black|0) ;;
+    *) echo "Invalid FADE '$FADE'. Use: bgrt, black, or 0." >&2; exit 1 ;;
 esac
 case "$HIDE_GRUB" in
     0|1) ;;
@@ -2197,7 +2439,8 @@ fi
 
 # 2. Build & install Catppuccin Mocha Plymouth theme (pure Python 3 stdlib, zero pip deps)
 TMP_THEME="$(mktemp -d)"
-trap 'rm -rf "$TMP_THEME"' EXIT
+BGRT_TMP=""
+trap 'rm -rf "$TMP_THEME" "${BGRT_TMP:-}"' EXIT
 
 /usr/bin/python3 - "$TMP_THEME" "$STYLE" "$ACCENT" "$SECONDARY" "$TERTIARY" "$LOGO" <<'PY_EOF'
 import math, os, struct, sys, zlib
@@ -2493,6 +2736,194 @@ elif [ "$LOGO" != "emblem" ] && [ "$LOGO" != "takkun" ]; then
     fi
 fi
 
+# Resolve optional firmware ThinkPad logo (ACPI BGRT) for coordinate-accurate fade-out on boot
+RESOLVED_FADE="$FADE"
+BGRT_X=-1
+BGRT_Y=-1
+BGRT_REF_W=0
+BGRT_REF_H=0
+
+if [ "$FADE" = "bgrt" ]; then
+    bgrt_dir="/sys/firmware/acpi/bgrt"
+    if sudo test -f "$bgrt_dir/image" && sudo test -f "$bgrt_dir/xoffset" && sudo test -f "$bgrt_dir/yoffset"; then
+        bgrt_status="$(sudo cat "$bgrt_dir/status" 2>/dev/null | tr -dc '0-9' || true)"
+        bgrt_type="$(sudo cat "$bgrt_dir/type" 2>/dev/null | tr -dc '0-9' || true)"
+        bgrt_status="${bgrt_status:-0}"
+        bgrt_type="${bgrt_type:-0}"
+        # ACPI BGRT status bit 0 = displayed (1), bits 2:1 = orientation (0 = 0 deg); type 0 = BMP
+        if [ "$bgrt_status" = "1" ] && [ "$bgrt_type" = "0" ]; then
+            BGRT_TMP="$(mktemp)"
+            bgrt_ok=0
+            if sudo cat "$bgrt_dir/image" > "$BGRT_TMP" 2>/dev/null && [ -s "$BGRT_TMP" ]; then
+                if /usr/bin/python3 - "$BGRT_TMP" "$TMP_THEME/bgrt.png" <<'BGRT_PY'
+import struct, sys, zlib
+
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+if len(data) < 54 or data[:2] != b"BM":
+    sys.exit(1)
+
+px_offset = struct.unpack_from("<I", data, 10)[0]
+dib_size = struct.unpack_from("<I", data, 14)[0]
+if dib_size < 40 or 14 + dib_size > len(data):
+    sys.exit(1)
+
+w, h_raw, planes, bpp, comp = struct.unpack_from("<iiHHI", data, 18)
+top_down = h_raw < 0
+h = -h_raw if top_down else h_raw
+if planes != 1 or w < 1 or h < 1 or w > 8192 or h > 8192:
+    sys.exit(1)
+
+stride = ((w * bpp + 31) // 32) * 4
+if px_offset + stride * h > len(data):
+    sys.exit(1)
+
+def mask_shift_scale(mask):
+    if mask == 0:
+        return (0, 0)
+    shift = (mask & -mask).bit_length() - 1
+    maxv = mask >> shift
+    return (shift, maxv)
+
+rows = []
+all_alpha_zero = True
+
+if bpp == 24 and comp == 0:
+    all_alpha_zero = False
+    for y in range(h):
+        sy = y if top_down else (h - 1 - y)
+        base = px_offset + sy * stride
+        row = bytearray(w * 4)
+        for x in range(w):
+            p = base + x * 3
+            row[x * 4] = data[p + 2]
+            row[x * 4 + 1] = data[p + 1]
+            row[x * 4 + 2] = data[p]
+            row[x * 4 + 3] = 255
+        rows.append(row)
+elif bpp == 32 and comp in (0, 3, 6):
+    if comp in (3, 6):
+        if dib_size >= 56 or (comp == 6 and 54 + 16 <= px_offset and 54 + 16 <= len(data)):
+            rm, gm, bm, am = struct.unpack_from("<IIII", data, 54)
+        elif dib_size >= 52 or (54 + 12 <= px_offset and 54 + 12 <= len(data)):
+            rm, gm, bm = struct.unpack_from("<III", data, 54)
+            am = 0
+        else:
+            sys.exit(1)
+        rs, rmax = mask_shift_scale(rm)
+        gs, gmax = mask_shift_scale(gm)
+        bs, bmax = mask_shift_scale(bm)
+        ash, amax = mask_shift_scale(am)
+        if not (rmax and gmax and bmax):
+            sys.exit(1)
+    for y in range(h):
+        sy = y if top_down else (h - 1 - y)
+        base = px_offset + sy * stride
+        row = bytearray(w * 4)
+        for x in range(w):
+            p = base + x * 4
+            if comp == 0:
+                b, g, r, a = data[p], data[p + 1], data[p + 2], data[p + 3]
+            else:
+                v = struct.unpack_from("<I", data, p)[0]
+                r = ((v & rm) >> rs) * 255 // rmax
+                g = ((v & gm) >> gs) * 255 // gmax
+                b = ((v & bm) >> bs) * 255 // bmax
+                a = (((v & am) >> ash) * 255 // amax) if amax else 0
+            if a != 0:
+                all_alpha_zero = False
+            row[x * 4] = r
+            row[x * 4 + 1] = g
+            row[x * 4 + 2] = b
+            row[x * 4 + 3] = a
+        rows.append(row)
+    # UEFI firmware BMPs commonly leave alpha byte 0x00 across the whole 32-bit image
+    if all_alpha_zero:
+        for row in rows:
+            for x in range(3, len(row), 4):
+                row[x] = 255
+elif bpp == 8 and comp == 0:
+    colors_used = struct.unpack_from("<I", data, 46)[0] or 256
+    pal_off = 14 + dib_size
+    if pal_off + colors_used * 4 > len(data):
+        sys.exit(1)
+    palette = [
+        (data[pal_off + i * 4 + 2], data[pal_off + i * 4 + 1], data[pal_off + i * 4], 255)
+        for i in range(colors_used)
+    ]
+    for y in range(h):
+        sy = y if top_down else (h - 1 - y)
+        base = px_offset + sy * stride
+        row = bytearray(w * 4)
+        for x in range(w):
+            idx = data[base + x]
+            r, g, b, a = palette[idx] if idx < len(palette) else (0, 0, 0, 255)
+            row[x * 4] = r
+            row[x * 4 + 1] = g
+            row[x * 4 + 2] = b
+            row[x * 4 + 3] = a
+        rows.append(row)
+else:
+    sys.exit(2)
+
+raw = b"".join(b"\x00" + bytes(r) for r in rows)
+def chunk(tag, payload):
+    return struct.pack("!I", len(payload)) + tag + payload + struct.pack("!I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+with open(dst, "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+BGRT_PY
+                then
+                    bgrt_ok=1
+                elif convert_to_png "$BGRT_TMP" "$TMP_THEME/bgrt.png"; then
+                    bgrt_ok=1
+                fi
+            fi
+            rm -f "$BGRT_TMP"
+            BGRT_TMP=""
+
+            if [ "$bgrt_ok" = "1" ] && [ -s "$TMP_THEME/bgrt.png" ]; then
+                bgrt_bytes=$(wc -c < "$TMP_THEME/bgrt.png")
+                if [ "$bgrt_bytes" -le 4194304 ]; then
+                    rx="$(sudo cat "$bgrt_dir/xoffset" 2>/dev/null | tr -dc '0-9' || true)"
+                    ry="$(sudo cat "$bgrt_dir/yoffset" 2>/dev/null | tr -dc '0-9' || true)"
+                    if [ -n "$rx" ] && [ -n "$ry" ]; then
+                        BGRT_X="$rx"
+                        BGRT_Y="$ry"
+                        for mfile in /sys/class/drm/card*-eDP-*/modes; do
+                            [ -r "$mfile" ] || continue
+                            first_mode="$(head -n1 "$mfile" 2>/dev/null || true)"
+                            if [[ "$first_mode" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+                                BGRT_REF_W="${BASH_REMATCH[1]}"
+                                BGRT_REF_H="${BASH_REMATCH[2]}"
+                                break
+                            fi
+                        done
+                        echo "Captured ACPI BGRT ThinkPad logo at (${BGRT_X}, ${BGRT_Y}) ref ${BGRT_REF_W}x${BGRT_REF_H}."
+                    else
+                        rm -f "$TMP_THEME/bgrt.png"
+                        RESOLVED_FADE="black"
+                    fi
+                else
+                    echo "Note: BGRT image > 4 MB; falling back to FADE=black."
+                    rm -f "$TMP_THEME/bgrt.png"
+                    RESOLVED_FADE="black"
+                fi
+            else
+                echo "Note: could not decode ACPI BGRT BMP; falling back to FADE=black."
+                rm -f "$TMP_THEME/bgrt.png"
+                RESOLVED_FADE="black"
+            fi
+        else
+            echo "Note: ACPI BGRT firmware logo inactive or rotated (status=${bgrt_status}, type=${bgrt_type}); falling back to FADE=black."
+            RESOLVED_FADE="black"
+        fi
+    else
+        echo "Note: /sys/firmware/acpi/bgrt not available; falling back to FADE=black."
+        RESOLVED_FADE="black"
+    fi
+fi
+
 cat > "$TMP_THEME/catppuccin-mocha.plymouth" <<'PLYMETA_EOF'
 [Plymouth Theme]
 Name=Catppuccin Mocha
@@ -2509,7 +2940,11 @@ cat > "$TMP_THEME/catppuccin-mocha.script" <<CFG_EOF
 bg_mode = "${RESOLVED_BG}";
 show_logo = ${SHOW_LOGO};
 logo_max_dim = 160;
-fade_in = ${FADE};
+fade_mode = "${RESOLVED_FADE}";
+bgrt_x = ${BGRT_X};
+bgrt_y = ${BGRT_Y};
+bgrt_ref_w = ${BGRT_REF_W};
+bgrt_ref_h = ${BGRT_REF_H};
 
 CFG_EOF
 
@@ -2573,23 +3008,84 @@ if (show_logo == 1) {
     spin_cy = logo_top + lh + 46;
 }
 
-# Optional smooth fade-in from pure black (no duplicate firmware logo)
+# Smooth fade transition:
+# - fade_mode == "bgrt" (boot only): exact-coordinate ACPI ThinkPad logo fades out cleanly to black,
+#   then cross-dissolves into Catppuccin Mocha splash (never shown on shutdown/reboot).
+# - fade_mode == "black": smooth fade-in from pure black.
 fade_done = 1;
-if (fade_in == 1) {
+has_black = 0;
+has_bgrt = 0;
+ply_mode = Plymouth.GetMode();
+
+if (fade_mode == "bgrt" || fade_mode == "black") {
     fade_done = 0;
+    has_black = 1;
     black_spr = Sprite(Image("black.png").Scale(sw, sh));
     black_spr.SetPosition(wx, wy, 30);
     black_spr.SetOpacity(1.0);
 }
 
+if (fade_mode == "bgrt" && ply_mode == "boot" && bgrt_x >= 0 && bgrt_y >= 0) {
+    raw_bgrt = Image("bgrt.png");
+    if (raw_bgrt) {
+        fw = raw_bgrt.GetWidth();
+        fh = raw_bgrt.GetHeight();
+        if (fw > 0 && fh > 0) {
+            if ((bgrt_ref_w == 0 || (sw == bgrt_ref_w && sh == bgrt_ref_h)) && (bgrt_x + fw <= sw) && (bgrt_y + fh <= sh)) {
+                bgrt_spr = Sprite(raw_bgrt);
+                bgrt_spr.SetPosition(wx + bgrt_x, wy + bgrt_y, 31);
+                bgrt_spr.SetOpacity(1.0);
+                has_bgrt = 1;
+            } else if (bgrt_ref_w > 0 && bgrt_ref_h > 0 && sw > 0 && sh > 0) {
+                rx_sc = sw / bgrt_ref_w;
+                ry_sc = sh / bgrt_ref_h;
+                ratio = rx_sc / ry_sc;
+                if (ratio >= 0.95 && ratio <= 1.05) {
+                    sfw = Math.Int(fw * rx_sc + 0.5);
+                    sfh = Math.Int(fh * ry_sc + 0.5);
+                    sfx = Math.Int(bgrt_x * rx_sc + 0.5);
+                    sfy = Math.Int(bgrt_y * ry_sc + 0.5);
+                    if (sfw > 0 && sfh > 0 && sfx + sfw <= sw && sfy + sfh <= sh) {
+                        bgrt_spr = Sprite(raw_bgrt.Scale(sfw, sfh));
+                        bgrt_spr.SetPosition(wx + sfx, wy + sfy, 31);
+                        bgrt_spr.SetOpacity(1.0);
+                        has_bgrt = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fun update_fade (t) {
     if (fade_done == 1) return;
-    if (t < 18) {
-        pk = t / 18.0;
-        ek = pk * pk * (3.0 - 2.0 * pk);
-        black_spr.SetOpacity(1.0 - ek);
+    if (has_bgrt == 1) {
+        if (t < 16) {
+            pb = t / 16.0;
+            eb = pb * pb * (3.0 - 2.0 * pb);
+            bgrt_spr.SetOpacity(1.0 - eb);
+        } else {
+            bgrt_spr.SetOpacity(0.0);
+        }
+        if (t >= 12 && t < 30) {
+            pk = (t - 12) / 18.0;
+            ek = pk * pk * (3.0 - 2.0 * pk);
+            black_spr.SetOpacity(1.0 - ek);
+        } else if (t >= 30) {
+            bgrt_spr.SetOpacity(0.0);
+            black_spr.SetOpacity(0.0);
+            fade_done = 1;
+        }
+    } else if (has_black == 1) {
+        if (t < 18) {
+            pk = t / 18.0;
+            ek = pk * pk * (3.0 - 2.0 * pk);
+            black_spr.SetOpacity(1.0 - ek);
+        } else {
+            black_spr.SetOpacity(0.0);
+            fade_done = 1;
+        }
     } else {
-        black_spr.SetOpacity(0.0);
         fade_done = 1;
     }
 }
@@ -2706,8 +3202,9 @@ fun display_normal_callback () {
 }
 
 fun display_password_callback (prompt, bullets) {
-    if (fade_in == 1 && fade_done == 0) {
-        black_spr.SetOpacity(0.0);
+    if (fade_done == 0) {
+        if (has_bgrt == 1) bgrt_spr.SetOpacity(0.0);
+        if (has_black == 1) black_spr.SetOpacity(0.0);
         fade_done = 1;
     }
     luks_box.SetOpacity(1);
@@ -2730,12 +3227,68 @@ Plymouth.SetDisplayNormalFunction(display_normal_callback);
 Plymouth.SetDisplayPasswordFunction(display_password_callback);
 
 fun quit_callback () {
-    if (fade_in == 1) {
+    if (has_bgrt == 1) {
+        bgrt_spr.SetOpacity(0.0);
+    }
+    if (has_black == 1) {
         black_spr.SetOpacity(0.0);
     }
 }
 Plymouth.SetQuitFunction(quit_callback);
 PLYLUKS_EOF
+
+sudo install -d -m 0755 -o root -g root "$BACKUP_DIR"
+
+# 2b. Set ShowDelay=0 in /etc/plymouth/plymouthd.conf BEFORE rebuilding initramfs
+# (Debian's default ShowDelay=5 leaves a ~5-second black screen before Plymouth renders)
+sudo install -d -m 0755 -o root -g root /etc/plymouth
+if [ -f /etc/plymouth/plymouthd.conf ] && [ ! -f "$BACKUP_DIR/plymouthd.conf.orig" ]; then
+    sudo install -m 0644 -o root -g root /etc/plymouth/plymouthd.conf "$BACKUP_DIR/plymouthd.conf.orig"
+fi
+sudo /usr/bin/python3 - <<'PLYCONF_PY'
+import os, re
+p = "/etc/plymouth/plymouthd.conf"
+txt = open(p, "r", encoding="utf-8").read() if os.path.exists(p) else ""
+if txt and not txt.endswith("\n"):
+    txt += "\n"
+
+if not re.search(r'^[ \t]*\[Daemon\][ \t]*$', txt, re.M):
+    txt = txt + ("[Daemon]\nTheme=catppuccin-mocha\nShowDelay=0\nDeviceTimeout=5\n")
+else:
+    def set_daemon_kv(src, key, val):
+        # Match [Daemon] body up to next section header or EOF
+        m_sec = re.search(r'(^[ \t]*\[Daemon\][ \t]*\n)([\s\S]*?)(?=^[ \t]*\[|\Z)', src, re.M)
+        if not m_sec:
+            return src
+        head, body = m_sec.group(1), m_sec.group(2)
+        active_pat = re.compile(rf'^[ \t]*{re.escape(key)}=.*$', re.M)
+        comment_pat = re.compile(rf'^[ \t]*#[ \t]*{re.escape(key)}=.*$', re.M)
+        if active_pat.search(body):
+            # Update first active key and drop any duplicate active keys so nothing overrides it
+            seen = [False]
+            def repl(_m):
+                if not seen[0]:
+                    seen[0] = True
+                    return f"{key}={val}"
+                return ""
+            body = active_pat.sub(repl, body)
+            body = re.sub(r'\n{3,}', '\n\n', body)
+        elif comment_pat.search(body):
+            body = comment_pat.sub(f"{key}={val}", body, count=1)
+        else:
+            body = (body.rstrip("\n") + "\n" if body.strip("\n") else "") + f"{key}={val}\n"
+        if body and not body.endswith("\n"):
+            body += "\n"
+        return src[:m_sec.start()] + head + body + src[m_sec.end():]
+
+    txt = set_daemon_kv(txt, "Theme", "catppuccin-mocha")
+    txt = set_daemon_kv(txt, "ShowDelay", "0")
+    txt = set_daemon_kv(txt, "DeviceTimeout", "5")
+
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+PLYCONF_PY
+sudo chmod 0644 /etc/plymouth/plymouthd.conf
 
 sudo rm -rf "$THEME_DIR"
 sudo install -d -m 0755 -o root -g root "$THEME_DIR"
@@ -2743,8 +3296,13 @@ sudo install -m 0644 -o root -g root "$TMP_THEME"/* "$THEME_DIR/"
 sudo plymouth-set-default-theme -R catppuccin-mocha
 
 # 3. Silent kernel args + optional hidden GRUB (1s window so Esc/Shift still works for recovery)
+# Also eliminates "Loading Linux ..." / "Loading initial ramdisk ..." and slow gfxterm row-by-row repaint
 if [ -f /etc/default/grub ]; then
-    sudo cp /etc/default/grub "/etc/default/grub.bak-${STAMP}"
+    grub_bak="/etc/default/grub.bak-${STAMP}"
+    sudo cp /etc/default/grub "$grub_bak"
+    grub10_patched=0
+    grub10_run_bak=""
+
     sudo /usr/bin/python3 - "$HIDE_GRUB" <<'GRUB_PY'
 import re, sys
 hide_grub = sys.argv[1] == "1"
@@ -2757,6 +3315,7 @@ needed = [
     "loglevel=3",
     "systemd.show_status=auto",
     "rd.udev.log_level=3",
+    "udev.log_level=3",
     "vt.global_cursor_default=0",
 ]
 
@@ -2782,24 +3341,102 @@ else:
 txt = re.sub(r'^GRUB_HIDDEN_TIMEOUT_QUIET=.*\n?', '', txt, flags=re.M)
 
 def set_kv(src, key, val):
-    pat = re.compile(rf'^#?\s*{re.escape(key)}=.*$', re.M)
+    active_pat = re.compile(rf'^[ \t]*{re.escape(key)}=.*$', re.M)
+    comment_pat = re.compile(rf'^[ \t]*#[ \t]*{re.escape(key)}=.*$', re.M)
     line = f"{key}={val}"
-    if pat.search(src):
-        return pat.sub(line, src, count=1)
+    if active_pat.search(src):
+        # Update first active occurrence and remove later duplicate active lines (last-wins in sh)
+        seen = [False]
+        def repl(_m):
+            if not seen[0]:
+                seen[0] = True
+                return line
+            return ""
+        out = active_pat.sub(repl, src)
+        return re.sub(r'\n{3,}', '\n\n', out)
+    if comment_pat.search(src):
+        return comment_pat.sub(line, src, count=1)
     return src.rstrip("\n") + "\n" + line + "\n"
+
+# Preserve UEFI GOP framebuffer mode into Linux instead of resetting video mode
+txt = set_kv(txt, "GRUB_GFXPAYLOAD_LINUX", "keep")
 
 if hide_grub:
     txt = set_kv(txt, "GRUB_TIMEOUT_STYLE", "hidden")
     txt = set_kv(txt, "GRUB_TIMEOUT", "1")
-elif re.search(r'''^GRUB_TIMEOUT_STYLE=["']?hidden["']?\s*$''', txt, re.M):
-    txt = set_kv(txt, "GRUB_TIMEOUT_STYLE", "menu")
-    if re.search(r'''^GRUB_TIMEOUT=["']?[01]["']?\s*$''', txt, re.M):
-        txt = set_kv(txt, "GRUB_TIMEOUT", "3")
+    # Skip GRUB's slow 1080p software gfxterm row-by-row framebuffer repaint
+    txt = set_kv(txt, "GRUB_TERMINAL_OUTPUT", "console")
+else:
+    txt = re.sub(r'''^GRUB_TERMINAL_OUTPUT=["']?console["']?[ \t]*\n?''', '', txt, flags=re.M)
+    if re.search(r'''^GRUB_TIMEOUT_STYLE=["']?hidden["']?[ \t]*$''', txt, re.M):
+        txt = set_kv(txt, "GRUB_TIMEOUT_STYLE", "menu")
+        if re.search(r'''^GRUB_TIMEOUT=["']?[01]["']?[ \t]*$''', txt, re.M):
+            txt = set_kv(txt, "GRUB_TIMEOUT", "3")
 
 with open(path, "w", encoding="utf-8") as f:
     f.write(txt)
 GRUB_PY
-    sudo update-grub
+
+    # Silence Debian's "Loading Linux ..." / "Loading initial ramdisk ..." lines in /etc/grub.d/10_linux
+    # Backups live strictly under /var/backups/t480-bootsplash so update-grub never executes them!
+    if [ -f /etc/grub.d/10_linux ]; then
+        if [ "$HIDE_GRUB" = "1" ]; then
+            # Refresh .orig on first run OR if apt replaced 10_linux with a newer unpatched version
+            if [ ! -f "$BACKUP_DIR/10_linux.orig" ] || ! grep -q 't480-bootsplash' /etc/grub.d/10_linux; then
+                sudo install -m 0644 -o root -g root /etc/grub.d/10_linux "$BACKUP_DIR/10_linux.orig"
+            fi
+            grub10_run_bak="$BACKUP_DIR/10_linux.bak-${STAMP}"
+            sudo install -m 0644 -o root -g root /etc/grub.d/10_linux "$grub10_run_bak"
+            sudo /usr/bin/python3 - <<'GRUB10_PY'
+import re
+p = "/etc/grub.d/10_linux"
+lines = open(p, "r", encoding="utf-8").read().splitlines(keepends=True)
+out = []
+saw_loading_msg = 0
+for line in lines:
+    # Flip Debian/Ubuntu quiet_boot="0" if present
+    if re.match(r'^quiet_boot=["\']?0["\']?[ \t]*$', line):
+        out.append('quiet_boot="1" # t480-bootsplash\n')
+        continue
+    if ("Loading Linux" in line or "Loading initial ramdisk" in line) and "gettext" in line:
+        saw_loading_msg = 5
+        out.append(line)
+        continue
+    if saw_loading_msg > 0:
+        saw_loading_msg -= 1
+        m = re.match(r"^([ \t]*)(echo[ \t]+['\"]\$\(echo \"\$\{?message\}?\"[ \t]*\|[ \t]*grub_quote\)['\"].*\n?)$", line)
+        if m:
+            out.append(f"{m.group(1)}# t480-bootsplash: {m.group(2)}")
+            saw_loading_msg = 0
+            continue
+    out.append(line)
+with open(p, "w", encoding="utf-8") as f:
+    f.writelines(out)
+GRUB10_PY
+            sudo chmod 0755 /etc/grub.d/10_linux
+            if sh -n /etc/grub.d/10_linux 2>/dev/null; then
+                grub10_patched=1
+            else
+                echo "Warning: /etc/grub.d/10_linux syntax check failed; restoring original." >&2
+                sudo install -m 0755 -o root -g root "$grub10_run_bak" /etc/grub.d/10_linux
+            fi
+        elif [ -f "$BACKUP_DIR/10_linux.orig" ] && grep -q 't480-bootsplash' /etc/grub.d/10_linux; then
+            sudo install -m 0755 -o root -g root "$BACKUP_DIR/10_linux.orig" /etc/grub.d/10_linux
+        fi
+    fi
+
+    if ! sudo update-grub; then
+        echo "Error: update-grub failed — rolling back GRUB changes to keep system bootable." >&2
+        sudo cp "$grub_bak" /etc/default/grub
+        if [ "$grub10_patched" = "1" ] && [ -n "$grub10_run_bak" ] && [ -f "$grub10_run_bak" ]; then
+            sudo install -m 0755 -o root -g root "$grub10_run_bak" /etc/grub.d/10_linux
+        fi
+        sudo update-grub || true
+        exit 1
+    fi
+    if [ -n "$grub10_run_bak" ]; then
+        sudo rm -f "$grub10_run_bak"
+    fi
 fi
 
 # 4. Deadlock-free Plymouth -> greetd handoff
@@ -2842,8 +3479,11 @@ sudo systemctl daemon-reload
 # 5. Quiet Hyprland wrapper (eliminates bash/Hyprland TTY log flash after logging in; keeps log file)
 sudo tee /usr/local/bin/start-hyprland-quiet >/dev/null <<'SHQ_EOF'
 #!/bin/sh
-clear >/dev/null 2>&1 || true
-log="${XDG_RUNTIME_DIR:-/tmp}/hyprland-boot-$(id -u).log"
+clear 2>/dev/null || true
+log="/dev/null"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/hyprland-boot.log"
+fi
 exec start-hyprland >"$log" 2>&1
 SHQ_EOF
 sudo chmod 0755 /usr/local/bin/start-hyprland-quiet
@@ -2857,9 +3497,16 @@ if [ -f /etc/greetd/environments ]; then
     fi
 fi
 
-echo "Silent boot & Plymouth splash (${STYLE}, bg=${BG}, logo=${LOGO}, fade=${FADE}) installed."
+echo "Silent boot & Plymouth splash (${STYLE}, bg=${RESOLVED_BG}, logo=${LOGO}, fade=${RESOLVED_FADE}, ShowDelay=0) installed."
 echo "plymouth-quit-wait.service timeout capped at 10s (no infinite boot hang)."
-echo "Hyprland startup logs will be saved to \$XDG_RUNTIME_DIR/hyprland-boot-<uid>.log."
+echo "Hyprland startup logs will be saved to \$XDG_RUNTIME_DIR/hyprland-boot.log."
+if [ "$RESOLVED_FADE" = "bgrt" ]; then
+    echo "Tip: if GRUB briefly blanks before Plymouth, switch to clean black fade with:"
+    echo "  FADE=black ~/.local/bin/apply-bootsplash"
+elif [ "$RESOLVED_FADE" = "black" ]; then
+    echo "Tip: using clean black fade for GRUB (no double ThinkPad logo flash)."
+    echo "     For true zero-blink ThinkPad logo fade, run the separate setup-zeroblink-boot.sh (systemd-boot)."
+fi
 echo "Tip: tap Esc or Shift right after the Lenovo logo to open the GRUB menu (1s hidden window)."
 echo "To remove everything in one command: ~/.local/bin/apply-bootsplash --uninstall"
 BS_EOF
@@ -2870,70 +3517,241 @@ backup "$HOME/.local/bin/apply-firewall"
 cat > "$HOME/.local/bin/apply-firewall" <<'FW_EOF'
 #!/usr/bin/env bash
 # Installs and configures the firewall stack (Debian 13). Run as your normal user; safe to re-run.
-#   ufw + gufw    inbound firewall and its GUI
-#   OpenSnitch    outbound per-application firewall (daemon + tray UI)
+#   ufw + gufw    inbound firewall and its GUI (with Wayland/XWayland pkexec wrapper)
+#   OpenSnitch    outbound per-application firewall (daemon + Catppuccin Qt5 tray UI & popup)
 #
 # Optional overrides (environment):
-#   OS_ACTION=deny|allow|reject        what a prompt does when you don't answer in time   (default: deny)
-#   OS_DURATION=always|until-restart|once   duration pre-selected in the prompt            (default: always)
-#   OS_TIMEOUT=30                      seconds before the prompt applies OS_ACTION         (default: 30)
-#   OS_SEED_RULES=1|0                  baseline allow rules for system services            (default: 1)
-#   OS_UFW_ENABLE=1|0                  turn ufw on: deny incoming, allow outgoing          (default: 1)
+#   OS_ACTION=deny|allow|reject             what a prompt does when you don't answer in time (default: deny)
+#   OS_DURATION=always|until-restart|once   duration pre-selected in the prompt              (default: always)
+#   OS_TIMEOUT=30                           seconds before the prompt applies OS_ACTION      (default: 30)
+#   OS_SEED_RULES=1|0                       baseline allow rules for system services         (default: 1)
+#   OS_UFW_ENABLE=1|0                       turn ufw on: deny incoming, allow outgoing       (default: 1)
+#   OS_PROC_MONITOR=proc|ebpf|audit|keep    daemon process monitor backend                   (default: proc)
+#                                           (Debian 13 kernel 6.12 rejects opensnitch 1.6.9 eBPF opensnitch-procs.o)
 set -euo pipefail
+[ "$(id -u)" -ne 0 ] || { echo "Run without sudo (sudo is invoked only when needed)." >&2; exit 1; }
 
 OS_ACTION="${OS_ACTION:-deny}"
 OS_DURATION="${OS_DURATION:-always}"
 OS_TIMEOUT="${OS_TIMEOUT:-30}"
 OS_SEED_RULES="${OS_SEED_RULES:-1}"
 OS_UFW_ENABLE="${OS_UFW_ENABLE:-1}"
+OS_PROC_MONITOR="${OS_PROC_MONITOR:-proc}"
 
 case "$OS_ACTION" in deny|allow|reject) ;; *) echo "Invalid OS_ACTION '$OS_ACTION' (deny|allow|reject)." >&2; exit 1 ;; esac
 case "$OS_DURATION" in always|until-restart|once) ;; *) echo "Invalid OS_DURATION '$OS_DURATION' (always|until-restart|once)." >&2; exit 1 ;; esac
 [[ "$OS_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "OS_TIMEOUT must be a whole number of seconds." >&2; exit 1; }
+case "$OS_SEED_RULES" in 0|1) ;; *) echo "Invalid OS_SEED_RULES '$OS_SEED_RULES' (0|1)." >&2; exit 1 ;; esac
+case "$OS_UFW_ENABLE" in 0|1) ;; *) echo "Invalid OS_UFW_ENABLE '$OS_UFW_ENABLE' (0|1)." >&2; exit 1 ;; esac
+case "$OS_PROC_MONITOR" in proc|ebpf|audit|keep) ;; *) echo "Invalid OS_PROC_MONITOR '$OS_PROC_MONITOR' (proc|ebpf|audit|keep)." >&2; exit 1 ;; esac
 
 echo "Installing ufw, gufw and OpenSnitch..."
 sudo apt-get update -qq
-# qtwayland5 = native Wayland for the Qt5 UI; qt5ct = Catppuccin theme for it
-sudo apt-get install -y ufw gufw opensnitch python3-opensnitch-ui qtwayland5 qt5ct
+# qtwayland5 = native Wayland for Qt5 UI; qt5ct = Catppuccin theme; x11-xserver-utils = xhost fallback for gufw
+sudo apt-get install -y ufw gufw opensnitch python3-opensnitch-ui qtwayland5 qt5ct x11-xserver-utils
 
-# --- gufw launcher for Hyprland ---
-# gufw runs its GUI as root via pkexec, and pkexec drops WAYLAND_DISPLAY / XDG_RUNTIME_DIR,
-# so on Wayland the window never opens. This wrapper passes them through (and the dark theme,
-# since root doesn't read your GTK settings). Needs a polkit agent: hyprpolkitagent is started
-# by hyprland.lua. Fallback if native Wayland misbehaves: GUFW_XHOST=1 gufw-wayland
-# (grants root X access to your XWayland session only while gufw is open).
+# --- gufw launcher for Hyprland / Wayland ---
+# gufw runs its GTK3 GUI as root via pkexec, which strips WAYLAND_DISPLAY / XDG_RUNTIME_DIR /
+# DISPLAY / XAUTHORITY, so on Wayland the window fails to open. This wrapper:
+#   1. Ensures a polkit authentication agent (hyprpolkitagent) is running before pkexec.
+#   2. Passes Wayland socket, dark theme, WebKit2 EGL workarounds, and GSETTINGS_BACKEND=memory
+#      (so root GTK3 never drops root-owned dconf files inside your $XDG_RUNTIME_DIR).
+#   3. Automatically falls back to XWayland (scoped `xhost +si:localuser:root`, revoked on exit)
+#      if native Wayland crashes immediately (never re-prompts on polkit cancel rc=126/127).
+# Force XWayland explicitly anytime: GUFW_XHOST=1 gufw-wayland
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 cat > "$HOME/.local/bin/gufw-wayland" <<'GW_EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+
+notify_err() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -u normal -a "gufw-wayland" "Firewall Configuration (gufw)" "$1" 2>/dev/null || true
+    fi
+}
+
 user="$(id -un)"
-if [ "${GUFW_XHOST:-0}" = 1 ]; then
-    command -v xhost >/dev/null || { echo "xhost missing: sudo apt install x11-xserver-utils" >&2; exit 1; }
-    xhost +si:localuser:root >/dev/null
-    trap 'xhost -si:localuser:root >/dev/null' EXIT
-    pkexec gufw-pkexec "$user"
-else
-    pkexec env \
-        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:?not in a Wayland session}" \
-        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:?not in a Wayland session}" \
-        GDK_BACKEND=wayland GTK_THEME=Adwaita:dark \
-        gufw-pkexec "$user"
-fi
-GW_EOF
-chmod +x "$HOME/.local/bin/gufw-wayland"
-# Point the app-launcher entry (fuzzel) at the wrapper; a user-level .desktop overrides the system one.
-if [ -f /usr/share/applications/gufw.desktop ]; then
-    sed "s|^Exec=.*|Exec=$HOME/.local/bin/gufw-wayland|" /usr/share/applications/gufw.desktop \
-        > "$HOME/.local/share/applications/gufw.desktop"
+gufw_pkexec="$(command -v gufw-pkexec 2>/dev/null || echo /usr/bin/gufw-pkexec)"
+if [ ! -x "$gufw_pkexec" ]; then
+    msg="gufw-pkexec not found. Install gufw first (sudo apt install gufw)."
+    echo "gufw-wayland: $msg" >&2
+    notify_err "$msg"
+    exit 1
 fi
 
-# --- ufw (gufw is just a front-end for it; it asks for your password via polkit) ---
-if [ "$OS_UFW_ENABLE" = 1 ]; then
-    if ! sudo ufw status | grep -q '^Status: active'; then
-        sudo ufw default deny incoming
-        sudo ufw default allow outgoing
-        sudo ufw --force enable
+# Resolve runtime dir and Wayland socket if launched outside the shell environment
+runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -d "$runtime_dir" ]; then
+    for sock in "$runtime_dir"/wayland-*; do
+        case "$sock" in *.lock) continue ;; esac
+        if [ -S "$sock" ]; then
+            WAYLAND_DISPLAY="$(basename "$sock")"
+            export WAYLAND_DISPLAY
+            break
+        fi
+    done
+fi
+
+# Make sure a polkit authentication agent is active so pkexec can show a password prompt
+if ! pgrep -u "$user" -f 'polkit.*agent|hyprpolkitagent|polkit-gnome|lxpolkit|mate-polkit' >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user start hyprpolkitagent >/dev/null 2>&1 || true
+        sleep 0.3
     fi
+fi
+
+log_file="/dev/null"
+if [ -d "$runtime_dir" ] && [ -w "$runtime_dir" ]; then
+    log_file="$runtime_dir/gufw-wayland.log"
+    : > "$log_file"
+fi
+
+run_xwayland() {
+    if [ -z "${DISPLAY:-}" ]; then
+        local msg="XWayland DISPLAY is not set (cannot launch gufw over X11)."
+        echo "gufw-wayland: $msg" >&2
+        notify_err "$msg"
+        return 1
+    fi
+    if ! command -v xhost >/dev/null 2>&1; then
+        local msg="xhost missing. Install it with: sudo apt install x11-xserver-utils"
+        echo "gufw-wayland: $msg" >&2
+        notify_err "$msg"
+        return 1
+    fi
+    xhost +si:localuser:root >/dev/null
+    trap 'xhost -si:localuser:root >/dev/null 2>&1 || true' EXIT
+    local env_args=(
+        "DISPLAY=$DISPLAY"
+        "GDK_BACKEND=x11"
+        "GTK_THEME=Adwaita:dark"
+        "XCURSOR_THEME=Adwaita"
+        "XCURSOR_SIZE=24"
+        "NO_AT_BRIDGE=1"
+        "GSETTINGS_BACKEND=memory"
+        "WEBKIT_DISABLE_COMPOSITING_MODE=1"
+        "WEBKIT_DISABLE_DMABUF_RENDERER=1"
+    )
+    if [ -n "${XAUTHORITY:-}" ]; then
+        env_args+=("XAUTHORITY=$XAUTHORITY")
+    fi
+    pkexec env "${env_args[@]}" "$gufw_pkexec" "$user" 2>>"$log_file"
+}
+
+if [ "${GUFW_XHOST:-0}" = "1" ]; then
+    rc=0
+    run_xwayland || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 126 ]; then
+        msg="gufw (XWayland) exited with status $rc. See $log_file"
+        echo "gufw-wayland: $msg" >&2
+        [ -s "$log_file" ] && cat "$log_file" >&2
+        notify_err "$msg"
+    fi
+    exit "$rc"
+fi
+
+wl_sock=""
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    case "$WAYLAND_DISPLAY" in
+        /*) wl_sock="$WAYLAND_DISPLAY" ;;
+        *)  wl_sock="$runtime_dir/$WAYLAND_DISPLAY" ;;
+    esac
+fi
+
+if [ -z "$wl_sock" ] || [ ! -S "$wl_sock" ]; then
+    if [ -n "${DISPLAY:-}" ]; then
+        rc=0
+        run_xwayland || rc=$?
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 126 ]; then
+            msg="gufw (XWayland) exited with status $rc. See $log_file"
+            echo "gufw-wayland: $msg" >&2
+            [ -s "$log_file" ] && cat "$log_file" >&2
+            notify_err "$msg"
+        fi
+        exit "$rc"
+    fi
+    msg="No Wayland socket or XWayland DISPLAY found."
+    echo "gufw-wayland: $msg" >&2
+    notify_err "$msg"
+    exit 1
+fi
+
+start_ts="$(date +%s)"
+rc=0
+pkexec env \
+    "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" \
+    "XDG_RUNTIME_DIR=$runtime_dir" \
+    "GDK_BACKEND=wayland" \
+    "GTK_THEME=Adwaita:dark" \
+    "XCURSOR_THEME=Adwaita" \
+    "XCURSOR_SIZE=24" \
+    "NO_AT_BRIDGE=1" \
+    "GSETTINGS_BACKEND=memory" \
+    "WEBKIT_DISABLE_COMPOSITING_MODE=1" \
+    "WEBKIT_DISABLE_DMABUF_RENDERER=1" \
+    "$gufw_pkexec" "$user" 2>"$log_file" || rc=$?
+
+elapsed=$(( $(date +%s) - start_ts ))
+
+# 0 = clean exit, 126 = user canceled polkit prompt
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 126 ]; then
+    exit "$rc"
+fi
+
+# 127 = polkit authorization failed / missing agent
+if [ "$rc" -eq 127 ]; then
+    msg="Authentication failed or no polkit agent running. Check hyprpolkitagent."
+    echo "gufw-wayland: $msg" >&2
+    [ -s "$log_file" ] && cat "$log_file" >&2
+    notify_err "$msg"
+    exit "$rc"
+fi
+
+# Crash under native Wayland (or Wayland/EGL/GTK display error even after typing password slowly)
+# -> retry over XWayland if available
+display_err=0
+if [ -s "$log_file" ] && grep -qiE 'cannot open display|failed to open|wayland|egl_bad|gdk|gtk-error|no display' "$log_file"; then
+    display_err=1
+fi
+if [ "${GUFW_NO_FALLBACK:-0}" != "1" ] && { [ "$elapsed" -lt 20 ] || [ "$display_err" -eq 1 ]; } \
+    && [ -n "${DISPLAY:-}" ] && command -v xhost >/dev/null 2>&1; then
+    echo "gufw-wayland: native Wayland exited ($rc), retrying over XWayland..." >&2
+    rc=0
+    run_xwayland || rc=$?
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 126 ]; then
+        exit "$rc"
+    fi
+fi
+
+msg="gufw exited with status $rc. See $log_file"
+echo "gufw-wayland: $msg" >&2
+[ -s "$log_file" ] && cat "$log_file" >&2
+notify_err "$msg"
+exit "$rc"
+GW_EOF
+chmod +x "$HOME/.local/bin/gufw-wayland"
+
+# Point the app-launcher entry (fuzzel) at the wrapper; a user-level .desktop overrides the system one.
+if [ -f /usr/share/applications/gufw.desktop ]; then
+    safe_exec="$(printf '%s' "$HOME/.local/bin/gufw-wayland" | sed 's/[\\|&]/\\&/g')"
+    sed "s|^Exec=.*|Exec=$safe_exec|" /usr/share/applications/gufw.desktop \
+        > "$HOME/.local/share/applications/gufw.desktop"
+    chmod 0644 "$HOME/.local/share/applications/gufw.desktop"
+    command -v update-desktop-database >/dev/null 2>&1 \
+        && update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+fi
+
+# --- ufw (gufw is just a front-end for it; asks for your password via polkit) ---
+if [ "$OS_UFW_ENABLE" = 1 ]; then
+    ufw_out="$(sudo ufw status 2>/dev/null || true)"
+    case "$ufw_out" in
+        "Status: active"*) ;;
+        *)
+            sudo ufw default deny incoming
+            sudo ufw default allow outgoing
+            sudo ufw --force enable
+            ;;
+    esac
     sudo systemctl enable ufw >/dev/null 2>&1 || true
 fi
 
@@ -2961,18 +3779,78 @@ if [ "$OS_SEED_RULES" = 1 ]; then
   }
 }
 RULE_EOF
-    sudo chmod 0644 /etc/opensnitchd/rules/allow-system-essentials.json
+    sudo chmod 0600 /etc/opensnitchd/rules/allow-system-essentials.json
 fi
 
-sudo systemctl enable --now opensnitch
+# Ensure manual launches from fuzzel also inherit the Catppuccin Mocha Qt5 palette (qt5ct)
+for os_desk in opensnitch_ui.desktop opensnitch-ui.desktop; do
+    if [ -f "/usr/share/applications/$os_desk" ]; then
+        if grep -q 'QT_QPA_PLATFORMTHEME=' "/usr/share/applications/$os_desk"; then
+            cp "/usr/share/applications/$os_desk" "$HOME/.local/share/applications/$os_desk"
+        else
+            sed 's|^Exec=|Exec=env QT_QPA_PLATFORMTHEME=qt5ct |' "/usr/share/applications/$os_desk" \
+                > "$HOME/.local/share/applications/$os_desk"
+        fi
+        chmod 0644 "$HOME/.local/share/applications/$os_desk"
+        command -v update-desktop-database >/dev/null 2>&1 \
+            && update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+    fi
+done
+
+# Avoid Debian 13 kernel 6.12 BPF verifier rejections on precompiled opensnitch-procs.o
+os_cfg="/etc/opensnitchd/default-config.json"
+os_cfg_changed=0
+if [ "$OS_PROC_MONITOR" != "keep" ] && [ -f "$os_cfg" ]; then
+    tmp_cfg="$(mktemp)"
+    trap 'rm -f "${tmp_cfg:-}"' EXIT
+    rc_cfg=0
+    /usr/bin/python3 - "$os_cfg" "$tmp_cfg" "$OS_PROC_MONITOR" <<'OSCFG_EOF' || rc_cfg=$?
+import json, sys
+src, dst, mode = sys.argv[1:4]
+with open(src, encoding="utf-8") as f:
+    data = json.load(f)
+if data.get("ProcMonitorMethod") == mode:
+    raise SystemExit(10)
+data["ProcMonitorMethod"] = mode
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=4)
+    f.write("\n")
+OSCFG_EOF
+    if [ "$rc_cfg" -eq 0 ]; then
+        [ -f "${os_cfg}.bak" ] || sudo cp "$os_cfg" "${os_cfg}.bak"
+        sudo install -m 0644 -o root -g root "$tmp_cfg" "$os_cfg"
+        os_cfg_changed=1
+        echo "Set OpenSnitch ProcMonitorMethod=$OS_PROC_MONITOR in $os_cfg"
+    elif [ "$rc_cfg" -ne 10 ]; then
+        echo "Warning: could not update ProcMonitorMethod in $os_cfg (leaving unchanged)." >&2
+    fi
+    rm -f "$tmp_cfg"
+    trap - EXIT
+fi
+
+os_svc="opensnitch"
+if ! systemctl cat opensnitch.service >/dev/null 2>&1 \
+    && systemctl cat opensnitchd.service >/dev/null 2>&1; then
+    os_svc="opensnitchd"
+fi
+if [ "$os_cfg_changed" -eq 1 ]; then
+    sudo systemctl enable "$os_svc" >/dev/null 2>&1 || true
+    sudo systemctl restart "$os_svc"
+else
+    sudo systemctl enable --now "$os_svc"
+fi
 
 # --- OpenSnitch UI defaults (~/.config/opensnitch/settings.conf, [global]) ---
-# The UI rewrites this file on exit, so close it first and start it again afterwards.
+# The UI rewrites this file on exit, so wait until it actually terminates before editing.
+me="$(id -un)"
 ui_was_running=0
-if pgrep -f 'bin/opensnitch-ui' >/dev/null 2>&1; then
+if pgrep -u "$me" -f '[b]in/opensnitch-ui' >/dev/null 2>&1; then
     ui_was_running=1
-    pkill -f 'bin/opensnitch-ui' || true
-    sleep 1
+    pkill -u "$me" -f '[b]in/opensnitch-ui' 2>/dev/null || true
+    for _ in $(seq 1 40); do
+        pgrep -u "$me" -f '[b]in/opensnitch-ui' >/dev/null 2>&1 || break
+        sleep 0.1
+    done
 fi
 
 /usr/bin/python3 - "$OS_ACTION" "$OS_DURATION" "$OS_TIMEOUT" <<'OSPY_EOF'
@@ -2983,7 +3861,7 @@ action, duration, timeout = sys.argv[1:4]
 
 # The settings store combo-box *indexes*, and upstream has reordered the duration list
 # between releases (a "12h" entry was added). So read the order from the installed UI.
-ui_files = glob.glob("/usr/lib/python3*/dist-packages/opensnitch/res/preferences.ui")
+ui_files = sorted(glob.glob("/usr/lib/python3*/dist-packages/opensnitch/res/preferences.ui"))
 
 def combo_items(widget):
     for path in ui_files:
@@ -3026,7 +3904,11 @@ else:
           "Preferences > Pop-ups > Duration yourself.", file=sys.stderr)
 
 def set_keys(path, section, vals):
-    lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    else:
+        lines = []
     hdr = "[%s]" % section
     out, in_sec, found, seen = [], False, False, set()
     def flush():
@@ -3044,6 +3926,8 @@ def set_keys(path, section, vals):
         elif in_sec and "=" in s and s[0] not in ";#":
             k = s.split("=", 1)[0].strip()
             if k in vals:
+                if k in seen:
+                    continue
                 out.append("%s=%s" % (k, vals[k]))
                 seen.add(k)
                 continue
@@ -3065,12 +3949,16 @@ print("OpenSnitch UI defaults written to %s: %s" % (conf, values))
 OSPY_EOF
 
 if [ "$ui_was_running" = 1 ] || { [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; }; then
-    setsid env QT_QPA_PLATFORMTHEME=qt5ct opensnitch-ui >/dev/null 2>&1 </dev/null &
+    if ! pgrep -u "$me" -f '[b]in/opensnitch-ui' >/dev/null 2>&1; then
+        setsid env QT_QPA_PLATFORMTHEME=qt5ct opensnitch-ui >/dev/null 2>&1 </dev/null &
+    fi
 fi
 
+ufw_summary="$(sudo ufw status 2>/dev/null || true)"
+os_state="$(systemctl is-active "$os_svc" 2>/dev/null || echo inactive)"
 echo
-echo "ufw:       $(sudo ufw status | head -n1)"
-echo "opensnitch: $(systemctl is-active opensnitch)"
+echo "ufw:        ${ufw_summary%%$'\n'*}"
+echo "opensnitch: $os_state ($os_svc)"
 echo "Open the firewall GUI with: gufw-wayland (or fuzzel > Firewall Configuration). OpenSnitch lives in the waybar tray."
 echo "Prompt answers are saved as rules in /etc/opensnitchd/rules/ (edit them from the OpenSnitch window > Rules tab)."
 FW_EOF
@@ -3080,8 +3968,10 @@ chmod +x "$HOME/.local/bin/apply-firewall"
 if [ -t 0 ]; then
     if ! command -v gtkgreet >/dev/null 2>&1 || ! command -v cage >/dev/null 2>&1 \
         || [ ! -f /etc/greetd/gtkgreet.css ] || [ ! -x /etc/greetd/launch-greeter ] \
+        || [ ! -x /etc/greetd/launch-cage ] \
         || ! cmp -s "$C/greetd/environments" /etc/greetd/environments \
         || ! cmp -s "$C/greetd/launch-greeter" /etc/greetd/launch-greeter \
+        || ! cmp -s "$C/greetd/launch-cage" /etc/greetd/launch-cage \
         || ! cmp -s "$C/greetd/config.toml" /etc/greetd/config.toml \
         || ! cmp -s "$C/greetd/gtkgreet.css" /etc/greetd/gtkgreet.css; then
         printf "Install/update Catppuccin Mocha boot login screen (cage + gtkgreet) into /etc/greetd? [Y/n] "
@@ -3096,12 +3986,22 @@ else
 fi
 
 if [ -t 0 ]; then
-    printf "Install firewall stack (gufw + OpenSnitch with compact floating prompts)? [Y/n] "
-    read -r fw_ans || true
-    case "${fw_ans:-Y}" in
-        [Yy]*|"") "$HOME/.local/bin/apply-firewall" || echo "Firewall setup did not finish; run ~/.local/bin/apply-firewall anytime." ;;
-        *) echo "Skipped firewall setup; run ~/.local/bin/apply-firewall anytime." ;;
-    esac
+    if command -v ufw >/dev/null 2>&1 && command -v gufw >/dev/null 2>&1 \
+        && command -v opensnitch-ui >/dev/null 2>&1 && [ -x "$HOME/.local/bin/gufw-wayland" ]; then
+        printf "Re-apply/update firewall stack (gufw + OpenSnitch with compact floating prompts)? [y/N] "
+        read -r fw_ans || true
+        case "${fw_ans:-N}" in
+            [Yy]*) "$HOME/.local/bin/apply-firewall" || echo "Firewall setup did not finish; run ~/.local/bin/apply-firewall anytime." ;;
+            *) echo "Kept existing firewall setup; run ~/.local/bin/apply-firewall anytime to update." ;;
+        esac
+    else
+        printf "Install firewall stack (gufw + OpenSnitch with compact floating prompts)? [Y/n] "
+        read -r fw_ans || true
+        case "${fw_ans:-Y}" in
+            [Yy]*|"") "$HOME/.local/bin/apply-firewall" || echo "Firewall setup did not finish; run ~/.local/bin/apply-firewall anytime." ;;
+            *) echo "Skipped firewall setup; run ~/.local/bin/apply-firewall anytime." ;;
+        esac
+    fi
 else
     echo "Run ~/.local/bin/apply-firewall to install gufw + OpenSnitch."
 fi
@@ -3111,7 +4011,7 @@ if [ -t 0 ]; then
     read -r bs_ans || true
     case "${bs_ans:-N}" in
         [Yy]*) "$HOME/.local/bin/apply-bootsplash" || echo "Skipped boot splash setup; run ~/.local/bin/apply-bootsplash anytime." ;;
-        *) echo "Skipped boot splash setup; run ~/.local/bin/apply-bootsplash anytime (STYLE=ring|dots|bar)." ;;
+        *) echo "Skipped boot splash setup; run ~/.local/bin/apply-bootsplash anytime (STYLE=ring|dots|bar FADE=black|bgrt|0)." ;;
     esac
 else
     echo "Optional: run ~/.local/bin/apply-bootsplash for silent boot + Catppuccin Mocha Plymouth splash."
