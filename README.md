@@ -2,6 +2,8 @@
 
 A clean, reproducible setup guide and automated rice script for running **Debian 13 "trixie"** with **Hyprland 0.55** (via official `trixie-backports`) on a **Lenovo ThinkPad T480**, themed with **Catppuccin Mocha**.
 
+
+
 ---
 
 ## Features
