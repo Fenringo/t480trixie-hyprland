@@ -9,6 +9,63 @@ mkdir -p "$C"/{hypr,waybar,fuzzel,mako,kitty,greetd} "$HOME/Pictures/Screenshots
 stamp=$(date +%s)
 backup() { if [ -e "$1" ]; then cp "$1" "$1.bak-$stamp"; fi; }
 
+DEFAULT_WAYBAR_STYLE="rounded"
+if [ -z "${WAYBAR_STYLE:-}" ]; then
+    if [ -t 0 ]; then
+        if [ "$DEFAULT_WAYBAR_STYLE" = "flush" ]; then
+            printf "Waybar style: [1] Rounded (floating, fitted to gaps)  [2] Flush (full-width, flat) [2]: "
+            read -r wb_choice || true
+            case "${wb_choice:-2}" in
+                1|rounded|r|R) WAYBAR_STYLE="rounded" ;;
+                *) WAYBAR_STYLE="flush" ;;
+            esac
+        else
+            printf "Waybar style: [1] Rounded (floating, fitted to gaps)  [2] Flush (full-width, flat) [1]: "
+            read -r wb_choice || true
+            case "${wb_choice:-1}" in
+                2|flush|f|F) WAYBAR_STYLE="flush" ;;
+                *) WAYBAR_STYLE="rounded" ;;
+            esac
+        fi
+    else
+        WAYBAR_STYLE="$DEFAULT_WAYBAR_STYLE"
+    fi
+fi
+case "$WAYBAR_STYLE" in
+    rounded|flush) ;;
+    *) echo "Invalid WAYBAR_STYLE='$WAYBAR_STYLE' (use 'rounded' or 'flush')." >&2; exit 1 ;;
+esac
+echo "Waybar style: $WAYBAR_STYLE"
+
+DEFAULT_WAYBAR_BORDER="0"
+if [ -z "${WAYBAR_BORDER:-}" ]; then
+    if [ -t 0 ]; then
+        if [ "$DEFAULT_WAYBAR_BORDER" = "1" ]; then
+            printf "Waybar outer border line? [Y/n]: "
+            read -r wb_border_ans || true
+            case "${wb_border_ans:-Y}" in
+                [Nn]*|0|off|OFF|false) WAYBAR_BORDER="0" ;;
+                *) WAYBAR_BORDER="1" ;;
+            esac
+        else
+            printf "Waybar outer border line? [y/N]: "
+            read -r wb_border_ans || true
+            case "${wb_border_ans:-N}" in
+                [Yy]*|1|on|ON|true) WAYBAR_BORDER="1" ;;
+                *) WAYBAR_BORDER="0" ;;
+            esac
+        fi
+    else
+        WAYBAR_BORDER="$DEFAULT_WAYBAR_BORDER"
+    fi
+fi
+case "$WAYBAR_BORDER" in
+    1|y|Y|yes|YES|on|ON|true) WAYBAR_BORDER="1" ;;
+    0|n|N|no|NO|off|OFF|false) WAYBAR_BORDER="0" ;;
+    *) echo "Invalid WAYBAR_BORDER='$WAYBAR_BORDER' (use '0' or '1')." >&2; exit 1 ;;
+esac
+echo "Waybar outer border: $([ "$WAYBAR_BORDER" = "1" ] && echo on || echo off)"
+
 backup "$C/hypr/hyprland.lua"
 cat > "$C/hypr/hyprland.lua" <<'RICE_EOF'
 -- ~/.config/hypr/hyprland.lua  (Catppuccin Mocha, ThinkPad T480)
@@ -29,9 +86,9 @@ hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
 hl.on("hyprland.start", function()
     hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP && systemctl --user start hyprpolkitagent")
     hl.exec_cmd("waybar")
+    hl.exec_cmd("sh -c 'rm -f \"${XDG_RUNTIME_DIR:-/tmp}/waybar-tray-open\"; exec waybar -c \"$HOME/.config/waybar/tray-popup.jsonc\" -s \"$HOME/.config/waybar/tray-popup.css\"'")
     hl.exec_cmd("mako")
     hl.exec_cmd("hypridle")
-    hl.exec_cmd("nm-applet --indicator")
     hl.exec_cmd("blueman-applet")
     hl.exec_cmd("udiskie --tray")
     hl.exec_cmd("sh -c '$HOME/.local/bin/apply-theme'")
@@ -78,6 +135,7 @@ hl.animation({ leaf = "workspaces", enabled = true, speed = 3, bezier = "smooth"
 hl.layer_rule({ match = { namespace = "power-menu" }, no_anim = true })
 hl.layer_rule({ match = { namespace = "alttab" }, no_anim = true })
 hl.layer_rule({ match = { namespace = "selection" }, no_anim = true })
+hl.layer_rule({ match = { namespace = "waybar" }, no_anim = true })
 
 -- OpenSnitch (Qt5 UI, class "opensnitch_ui" or "opensnitch-ui"): never tile its windows.
 hl.window_rule({ name = "opensnitch-float", match = { class = "^(opensnitch[_-]ui)$" }, float = true })
@@ -94,6 +152,7 @@ hl.window_rule({
 })
 -- gufw (GTK3 firewall GUI): float centered instead of stretching across the tile layout.
 hl.window_rule({ name = "gufw-float", match = { class = "^(gufw(\\.py)?|Gufw)$" }, float = true, center = true })
+hl.window_rule({ name = "nm-editor-float", match = { class = "^(nm-connection-editor)$" }, float = true, center = true })
 
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 
@@ -572,6 +631,10 @@ if [ ! -f "$HOME/Pictures/wall.png" ]; then
     elif [ -f "$SCRIPT_DIR/public/wall.png" ]; then
         cp "$SCRIPT_DIR/public/wall.png" "$HOME/Pictures/wall.png"
     fi
+fi
+
+if [ "$WAYBAR_STYLE" = "flush" ]; then
+    sed -i 's/\(move = { "monitor_w - window_w - 14", \)52 }/\146 }/' "$C/hypr/hyprland.lua"
 fi
 
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
@@ -1118,54 +1181,152 @@ AG_EOF
 chmod +x "$HOME/.local/bin/apply-greeter"
 
 backup "$C/waybar/config.jsonc"
+backup "$C/waybar/style.css"
+if [ "$WAYBAR_STYLE" = "flush" ]; then
 cat > "$C/waybar/config.jsonc" <<'RICE_EOF'
 {
   "layer": "top",
   "position": "top",
   "height": 32,
-  "margin-top": 6,
-  "margin-left": 10,
-  "margin-right": 10,
-  "spacing": 6,
+  "spacing": 0,
   "modules-left": ["hyprland/workspaces", "hyprland/window"],
   "modules-center": ["clock"],
-  "modules-right": ["tray", "pulseaudio", "backlight", "network", "cpu", "memory", "battery#bat0", "battery#bat1"],
+  "modules-right": ["pulseaudio", "backlight", "network", "cpu", "memory", "battery#bat0", "battery#bat1", "custom/tray-toggle"],
   "hyprland/workspaces": {
     "format": "{id}",
+    "sort-by": "id",
+    "all-outputs": false,
     "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
     "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'"
   },
-  "hyprland/window": { "max-length": 40 },
+  "hyprland/window": { "max-length": 44 },
   "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip-format": "{:%Y-%m-%d}" },
   "pulseaudio": { "format": "VOL {volume}%", "format-muted": "MUTE", "on-click": "pavucontrol" },
   "backlight": { "format": "LUX {percent}%" },
-  "network": { "format-wifi": "WIFI {signalStrength}%", "format-ethernet": "ETH", "format-disconnected": "OFFLINE", "tooltip-format": "{essid} {ipaddr}", "on-click": "kitty nmtui" },
+  "network": { "format-wifi": "WIFI {signalStrength}%", "format-ethernet": "ETH", "format-disconnected": "OFFLINE", "tooltip-format": "{essid} {ipaddr}", "on-click": "nm-connection-editor" },
   "cpu": { "format": "CPU {usage}%", "on-click": "kitty btop" },
   "memory": { "format": "RAM {percentage}%" },
   "battery#bat0": { "bat": "BAT0", "format": "B0 {capacity}%", "states": { "warning": 30, "critical": 15 } },
   "battery#bat1": { "bat": "BAT1", "format": "B1 {capacity}%", "states": { "warning": 30, "critical": 15 } },
-  "tray": { "spacing": 8 }
+  "custom/tray-toggle": {
+    "exec": "$HOME/.local/bin/tray-drawer-toggle status",
+    "return-type": "json",
+    "tooltip": false,
+    "signal": 9,
+    "exec-on-event": false,
+    "on-click": "$HOME/.local/bin/tray-drawer-toggle toggle",
+    "on-click-right": "$HOME/.local/bin/tray-drawer-toggle close"
+  }
 }
 RICE_EOF
 
-backup "$C/waybar/style.css"
 cat > "$C/waybar/style.css" <<'RICE_EOF'
-* {
+window#waybar,
+window#waybar * {
   font-family: "JetBrains Mono", monospace;
   font-size: 13px;
   min-height: 0;
+  transition-property: none;
+  transition-duration: 0s;
+  animation-name: none;
+  animation-duration: 0s;
 }
-window#waybar { background: transparent; color: #cdd6f4; }
+window#waybar {
+  background-color: rgba(30, 30, 46, 0.94);
+  color: #cdd6f4;
+}
 #workspaces, #window, #clock, #tray, #pulseaudio, #backlight,
 #network, #cpu, #memory, #battery {
-  background: rgba(30, 30, 46, 0.9);
-  border-radius: 10px;
-  padding: 4px 10px;
+  background: transparent;
+  padding: 0 10px;
+  margin: 0;
 }
-window#waybar.empty #window { background: transparent; }
-#workspaces { padding: 2px 4px; }
-#workspaces button { color: #6c7086; padding: 0 7px; border: none; border-radius: 8px; }
-#workspaces button.active { color: #1e1e2e; background: #cba6f7; }
+#window {
+  color: #bac2de;
+  padding: 0 12px;
+}
+window#waybar.empty #window {
+  padding: 0;
+}
+#workspaces {
+  padding: 0;
+}
+#workspaces button {
+  color: #6c7086;
+  background: transparent;
+  background-image: none;
+  padding: 0 11px;
+  margin: 0;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+}
+#workspaces button:hover {
+  color: #6c7086;
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+/* Hide transient empty workspaces immediately (Waybar 0.12 emits create/activate/destroy separately) */
+#workspaces button.empty:not(.active):not(.urgent) {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  font-size: 0px;
+  color: transparent;
+  background: transparent;
+  opacity: 0;
+}
+#workspaces button.empty:not(.active):not(.urgent) box,
+#workspaces button.empty:not(.active):not(.urgent) label {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 0px;
+  color: transparent;
+  opacity: 0;
+}
+#workspaces button.active,
+#workspaces button.active:hover {
+  color: #cba6f7;
+  background: rgba(203, 166, 247, 0.16);
+  background-image: none;
+  padding: 0 11px;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: bold;
+  opacity: 1;
+  box-shadow: none;
+  text-shadow: none;
+}
+#workspaces button.active label {
+  font-size: 13px;
+  color: #cba6f7;
+  opacity: 1;
+}
+#workspaces button.urgent {
+  color: #f38ba8;
+  background: rgba(243, 139, 168, 0.18);
+  padding: 0 11px;
+  margin: 0;
+  border-radius: 0;
+  opacity: 1;
+}
+#workspaces button.urgent label {
+  font-size: 13px;
+  color: #f38ba8;
+  opacity: 1;
+}
 #clock { color: #89b4fa; font-weight: bold; }
 #pulseaudio { color: #f5c2e7; }
 #backlight { color: #f9e2af; }
@@ -1173,9 +1334,500 @@ window#waybar.empty #window { background: transparent; }
 #cpu { color: #fab387; }
 #memory { color: #94e2d5; }
 #battery { color: #a6e3a1; }
+#battery.bat0 { padding-right: 4px; }
+#battery.bat1 { padding-left: 4px; padding-right: 8px; }
 #battery.warning { color: #f9e2af; }
 #battery.critical { color: #f38ba8; }
+#custom-tray-toggle {
+  color: #a6adc8;
+  background: transparent;
+  padding: 0 11px;
+  margin: 0;
+  border-radius: 0;
+  font-weight: bold;
+}
+#custom-tray-toggle:hover {
+  color: #cdd6f4;
+  background: rgba(205, 214, 244, 0.08);
+}
+#custom-tray-toggle.open {
+  color: #cba6f7;
+  background: rgba(203, 166, 247, 0.16);
+}
+tooltip {
+  background-color: #181825;
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  border-radius: 6px;
+  margin-top: 8px;
+}
+tooltip label {
+  color: #cdd6f4;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: transparent;
+}
 RICE_EOF
+else
+cat > "$C/waybar/config.jsonc" <<'RICE_EOF'
+{
+  "layer": "top",
+  "position": "top",
+  "height": 32,
+  "margin-top": 10,
+  "margin-left": 10,
+  "margin-right": 10,
+  "margin-bottom": 0,
+  "spacing": 0,
+  "modules-left": ["hyprland/workspaces", "hyprland/window"],
+  "modules-center": ["clock"],
+  "modules-right": ["pulseaudio", "backlight", "network", "cpu", "memory", "battery#bat0", "battery#bat1", "custom/tray-toggle"],
+  "hyprland/workspaces": {
+    "format": "{id}",
+    "sort-by": "id",
+    "all-outputs": false,
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'"
+  },
+  "hyprland/window": { "max-length": 40 },
+  "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip-format": "{:%Y-%m-%d}" },
+  "pulseaudio": { "format": "VOL {volume}%", "format-muted": "MUTE", "on-click": "pavucontrol" },
+  "backlight": { "format": "LUX {percent}%" },
+  "network": { "format-wifi": "WIFI {signalStrength}%", "format-ethernet": "ETH", "format-disconnected": "OFFLINE", "tooltip-format": "{essid} {ipaddr}", "on-click": "nm-connection-editor" },
+  "cpu": { "format": "CPU {usage}%", "on-click": "kitty btop" },
+  "memory": { "format": "RAM {percentage}%" },
+  "battery#bat0": { "bat": "BAT0", "format": "B0 {capacity}%", "states": { "warning": 30, "critical": 15 } },
+  "battery#bat1": { "bat": "BAT1", "format": "B1 {capacity}%", "states": { "warning": 30, "critical": 15 } },
+  "custom/tray-toggle": {
+    "exec": "$HOME/.local/bin/tray-drawer-toggle status",
+    "return-type": "json",
+    "tooltip": false,
+    "signal": 9,
+    "exec-on-event": false,
+    "on-click": "$HOME/.local/bin/tray-drawer-toggle toggle",
+    "on-click-right": "$HOME/.local/bin/tray-drawer-toggle close"
+  }
+}
+RICE_EOF
+
+cat > "$C/waybar/style.css" <<'RICE_EOF'
+window#waybar,
+window#waybar * {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+  min-height: 0;
+  transition-property: none;
+  transition-duration: 0s;
+  animation-name: none;
+  animation-duration: 0s;
+}
+window#waybar {
+  background: transparent;
+  background-color: transparent;
+  color: #cdd6f4;
+}
+window#waybar > box {
+  background-color: rgba(30, 30, 46, 0.92);
+  border-radius: 10px;
+  box-shadow: none;
+}
+#workspaces, #window, #clock, #tray, #pulseaudio, #backlight,
+#network, #cpu, #memory, #battery {
+  background: transparent;
+  padding: 0 9px;
+  margin: 0;
+}
+#window {
+  color: #bac2de;
+  padding: 0 10px;
+}
+window#waybar.empty #window {
+  padding: 0;
+}
+#workspaces {
+  padding: 4px 4px 4px 6px;
+}
+#workspaces button {
+  color: #6c7086;
+  background: transparent;
+  background-image: none;
+  padding: 0 10px;
+  margin: 0;
+  min-width: 0;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  text-shadow: none;
+}
+#workspaces button:hover {
+  color: #6c7086;
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+/* Hide transient empty workspaces immediately (Waybar 0.12 emits create/activate/destroy separately) */
+#workspaces button.empty:not(.active):not(.urgent) {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  font-size: 0px;
+  color: transparent;
+  background: transparent;
+  opacity: 0;
+}
+#workspaces button.empty:not(.active):not(.urgent) box,
+#workspaces button.empty:not(.active):not(.urgent) label {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 0px;
+  color: transparent;
+  opacity: 0;
+}
+#workspaces button.active,
+#workspaces button.active:hover {
+  color: #cba6f7;
+  background: rgba(203, 166, 247, 0.16);
+  background-image: none;
+  padding: 0 10px;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: bold;
+  opacity: 1;
+  box-shadow: none;
+  text-shadow: none;
+}
+#workspaces button.active label {
+  font-size: 13px;
+  color: #cba6f7;
+  opacity: 1;
+}
+#workspaces button.urgent {
+  color: #f38ba8;
+  background: rgba(243, 139, 168, 0.18);
+  padding: 0 10px;
+  margin: 0;
+  border-radius: 6px;
+  opacity: 1;
+}
+#workspaces button.urgent label {
+  font-size: 13px;
+  color: #f38ba8;
+  opacity: 1;
+}
+#clock { color: #89b4fa; font-weight: bold; }
+#pulseaudio { color: #f5c2e7; }
+#backlight { color: #f9e2af; }
+#network { color: #a6e3a1; }
+#cpu { color: #fab387; }
+#memory { color: #94e2d5; }
+#battery { color: #a6e3a1; }
+#battery.bat0 { padding-right: 4px; }
+#battery.bat1 { padding-left: 4px; padding-right: 6px; }
+#battery.warning { color: #f9e2af; }
+#battery.critical { color: #f38ba8; }
+#custom-tray-toggle {
+  color: #a6adc8;
+  background: transparent;
+  padding: 0 9px;
+  margin: 4px 6px 4px 2px;
+  border-radius: 6px;
+  font-weight: bold;
+}
+#custom-tray-toggle:hover {
+  color: #cdd6f4;
+  background: rgba(205, 214, 244, 0.08);
+}
+#custom-tray-toggle.open {
+  color: #cba6f7;
+  background: rgba(203, 166, 247, 0.16);
+}
+tooltip {
+  background-color: #181825;
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  border-radius: 6px;
+  margin-top: 8px;
+}
+tooltip label {
+  color: #cdd6f4;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: transparent;
+}
+RICE_EOF
+fi
+
+if [ "$WAYBAR_BORDER" = "1" ]; then
+    if [ "$WAYBAR_STYLE" = "flush" ]; then
+        printf '\nwindow#waybar {\n  border-bottom: 1px solid #313244;\n}\n' >> "$C/waybar/style.css"
+    else
+        printf '\nwindow#waybar > box {\n  border: 1px solid #313244;\n}\n' >> "$C/waybar/style.css"
+    fi
+fi
+
+backup "$C/waybar/tray-popup.jsonc"
+backup "$C/waybar/tray-popup.css"
+if [ "$WAYBAR_STYLE" = "flush" ]; then
+cat > "$C/waybar/tray-popup.jsonc" <<'RICE_EOF'
+{
+  "name": "tray-popup",
+  "layer": "top",
+  "position": "top",
+  "exclusive": false,
+  "passthrough": false,
+  "start_hidden": true,
+  "height": 34,
+  "margin-top": 4,
+  "margin-right": 6,
+  "spacing": 0,
+  "modules-left": [],
+  "modules-center": [],
+  "modules-right": ["custom/tray-empty", "tray", "custom/tray-close"],
+  "custom/tray-empty": {
+    "exec": "$HOME/.local/bin/tray-drawer-toggle empty",
+    "return-type": "json",
+    "signal": 9,
+    "tooltip": false
+  },
+  "tray": {
+    "icon-size": 16,
+    "spacing": 10
+  },
+  "custom/tray-close": {
+    "format": "x",
+    "tooltip": false,
+    "on-click": "$HOME/.local/bin/tray-drawer-toggle close"
+  }
+}
+RICE_EOF
+else
+cat > "$C/waybar/tray-popup.jsonc" <<'RICE_EOF'
+{
+  "name": "tray-popup",
+  "layer": "top",
+  "position": "top",
+  "exclusive": false,
+  "passthrough": false,
+  "start_hidden": true,
+  "height": 34,
+  "margin-top": 4,
+  "margin-right": 10,
+  "spacing": 0,
+  "modules-left": [],
+  "modules-center": [],
+  "modules-right": ["custom/tray-empty", "tray", "custom/tray-close"],
+  "custom/tray-empty": {
+    "exec": "$HOME/.local/bin/tray-drawer-toggle empty",
+    "return-type": "json",
+    "signal": 9,
+    "tooltip": false
+  },
+  "tray": {
+    "icon-size": 16,
+    "spacing": 10
+  },
+  "custom/tray-close": {
+    "format": "x",
+    "tooltip": false,
+    "on-click": "$HOME/.local/bin/tray-drawer-toggle close"
+  }
+}
+RICE_EOF
+fi
+
+cat > "$C/waybar/tray-popup.css" <<'RICE_EOF'
+window#waybar,
+window#waybar * {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  min-height: 0;
+  transition-property: none;
+  transition-duration: 0s;
+  animation-name: none;
+  animation-duration: 0s;
+}
+window#waybar {
+  background: transparent;
+  background-color: transparent;
+  color: #cdd6f4;
+}
+.modules-right {
+  background-color: #181825;
+  border: 1px solid #313244;
+  border-radius: 10px;
+  padding: 4px 10px;
+}
+#tray {
+  background: transparent;
+  padding: 2px 4px;
+  margin: 0;
+}
+#tray > .passive {
+  -gtk-icon-effect: dim;
+}
+#tray > .needs-attention {
+  -gtk-icon-effect: highlight;
+}
+#tray menu {
+  background-color: #1e1e2e;
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  border-radius: 8px;
+  padding: 4px 0;
+}
+#tray menu menuitem {
+  padding: 4px 12px;
+}
+#tray menu menuitem:hover {
+  background-color: rgba(203, 166, 247, 0.18);
+  color: #cba6f7;
+}
+tooltip {
+  background-color: #181825;
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  border-radius: 6px;
+  margin-top: 10px;
+}
+tooltip label {
+  color: #cdd6f4;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: transparent;
+}
+#custom-tray-empty {
+  color: #6c7086;
+  padding: 0 8px 0 4px;
+}
+#custom-tray-empty.hidden {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 0px;
+  color: transparent;
+  opacity: 0;
+}
+#custom-tray-close {
+  color: #6c7086;
+  padding: 0 4px 0 8px;
+  font-weight: bold;
+}
+#custom-tray-close:hover {
+  color: #cba6f7;
+}
+RICE_EOF
+if [ "$WAYBAR_STYLE" = "flush" ]; then
+    sed -i '/\.modules-right {/,/}/ s/border-radius: [0-9]\+px;/border-radius: 6px;/' "$C/waybar/tray-popup.css"
+fi
+
+cat > "$HOME/.local/bin/tray-drawer-toggle" <<'RICE_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+CFG="$HOME/.config/waybar/tray-popup.jsonc"
+CSS="$HOME/.config/waybar/tray-popup.css"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/waybar-tray-open"
+ME="$(id -un)"
+
+popup_running() {
+    pgrep -u "$ME" -f 'waybar/tray-popup\.jsonc' >/dev/null 2>&1
+}
+
+ensure_popup() {
+    if ! popup_running; then
+        printf '0\n' > "$STATE"
+        setsid waybar -c "$CFG" -s "$CSS" >/dev/null 2>&1 </dev/null &
+        for _ in $(seq 1 20); do
+            popup_running && break
+            sleep 0.05
+        done
+        sleep 0.1
+    fi
+}
+
+is_open() {
+    [ -f "$STATE" ] && [ "$(cat "$STATE" 2>/dev/null || echo 0)" = "1" ]
+}
+
+signal_bars() {
+    pkill -u "$ME" -RTMIN+9 -x waybar 2>/dev/null || true
+}
+
+tray_count() {
+    if command -v busctl >/dev/null 2>&1; then
+        local out
+        out="$(busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>/dev/null || true)"
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out" | awk '{print $2+0}'
+            return
+        fi
+    fi
+    echo 1
+}
+
+case "${1:-toggle}" in
+    toggle)
+        ensure_popup
+        if is_open; then
+            printf '0\n' > "$STATE"
+        else
+            printf '1\n' > "$STATE"
+        fi
+        pkill -u "$ME" -USR1 -f 'waybar/tray-popup\.jsonc' 2>/dev/null || true
+        signal_bars
+        ;;
+    close)
+        if is_open && popup_running; then
+            printf '0\n' > "$STATE"
+            pkill -u "$ME" -USR1 -f 'waybar/tray-popup\.jsonc' 2>/dev/null || true
+        else
+            printf '0\n' > "$STATE"
+        fi
+        signal_bars
+        ;;
+    status)
+        if is_open; then
+            printf '{"text":"...","class":"open","tooltip":"Hide tray icons"}\n'
+        else
+            printf '{"text":"...","class":"closed","tooltip":"Show tray icons"}\n'
+        fi
+        ;;
+    empty)
+        if [ "$(tray_count)" -eq 0 ]; then
+            printf '{"text":"no icons","class":"empty"}\n'
+        else
+            printf '{"text":"","class":"hidden"}\n'
+        fi
+        ;;
+esac
+RICE_EOF
+chmod +x "$HOME/.local/bin/tray-drawer-toggle"
+
+if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v waybar >/dev/null 2>&1; then
+    wb_user="$(id -un)"
+    rm -f "${XDG_RUNTIME_DIR:-/tmp}/waybar-tray-open"
+    pkill -u "$wb_user" -x nm-applet 2>/dev/null || true
+    pkill -u "$wb_user" -x waybar 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        pgrep -u "$wb_user" -x waybar >/dev/null || break
+        sleep 0.05
+    done
+    setsid waybar >/dev/null 2>&1 </dev/null &
+    setsid waybar -c "$C/waybar/tray-popup.jsonc" -s "$C/waybar/tray-popup.css" >/dev/null 2>&1 </dev/null &
+fi
 
 backup "$C/fuzzel/fuzzel.ini"
 cat > "$C/fuzzel/fuzzel.ini" <<'RICE_EOF'

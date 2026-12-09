@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CFG="$HOME/.config/waybar/tray-popup.jsonc"
+CSS="$HOME/.config/waybar/tray-popup.css"
+SYSMENU="$HOME/.local/bin/sysmenu"
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp/sysmenu-$(id -u)}"
+mkdir -p "$RUNTIME" && chmod 700 "$RUNTIME" 2>/dev/null || true
+STATE="$RUNTIME/waybar-tray-open"
+FIFO="$RUNTIME/sysmenu.fifo"
+LOCK="$RUNTIME/sysmenu-daemon.lock"
+ME="$(id -un)"
+
+popup_running() {
+    pgrep -u "$ME" -f 'waybar/tray-popup\.jsonc' >/dev/null 2>&1
+}
+
+ensure_popup() {
+    if ! popup_running; then
+        printf '0\n' > "$STATE"
+        setsid waybar -c "$CFG" -s "$CSS" >/dev/null 2>&1 </dev/null &
+        for _ in $(seq 1 20); do
+            popup_running && break
+            sleep 0.05
+        done
+        sleep 0.1
+    fi
+}
+
+daemon_alive() {
+    [ -p "$FIFO" ] && [ -e "$LOCK" ] && ! ( exec 8<"$LOCK" && flock -n 8 ) 2>/dev/null
+}
+
+send_backdrop() {
+    local cmd="$1"
+    # Hot path: unified sysmenu-daemon is already warm -> write FIFO in ~1ms
+    if daemon_alive; then
+        timeout 0.5 sh -c 'printf "tray %s\n" "$1" > "$2"' _ "$cmd" "$FIFO" 2>/dev/null && return 0
+    fi
+    # Cold path: auto-start daemon once on show (never blocks popup opening;
+    # sysmenu-daemon reads $STATE once initialized so stale shows cannot happen)
+    if [ "$cmd" = "show" ] && [ -x "$SYSMENU" ]; then
+        nohup setsid "$SYSMENU" start >/dev/null 2>&1 </dev/null &
+    fi
+}
+
+is_open() {
+    [ -f "$STATE" ] && [ "$(cat "$STATE" 2>/dev/null || echo 0)" = "1" ]
+}
+
+signal_bars() {
+    pkill -u "$ME" -RTMIN+9 -x waybar 2>/dev/null || true
+}
+
+tray_count() {
+    if command -v busctl >/dev/null 2>&1; then
+        local out
+        out="$(busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>/dev/null || true)"
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out" | awk '{print $2+0}'
+            return
+        fi
+    fi
+    echo 1
+}
+
+hide_popup_only() {
+    if is_open && popup_running; then
+        printf '0\n' > "$STATE"
+        pkill -u "$ME" -USR1 -f 'waybar/tray-popup\.jsonc' 2>/dev/null || true
+    else
+        printf '0\n' > "$STATE"
+    fi
+    signal_bars
+}
+
+case "${1:-toggle}" in
+    toggle)
+        ensure_popup
+        if is_open; then
+            hide_popup_only
+            send_backdrop hide
+        else
+            printf '1\n' > "$STATE"
+            send_backdrop show
+            pkill -u "$ME" -USR1 -f 'waybar/tray-popup\.jsonc' 2>/dev/null || true
+            signal_bars
+        fi
+        ;;
+    show)
+        ensure_popup
+        if ! is_open; then
+            printf '1\n' > "$STATE"
+            send_backdrop show
+            pkill -u "$ME" -USR1 -f 'waybar/tray-popup\.jsonc' 2>/dev/null || true
+            signal_bars
+        fi
+        ;;
+    close|hide)
+        hide_popup_only
+        send_backdrop hide
+        ;;
+    close-quiet)
+        hide_popup_only
+        ;;
+    status)
+        if is_open; then
+            printf '{"text":"...","class":"open","tooltip":"Hide tray icons"}\n'
+        else
+            printf '{"text":"...","class":"closed","tooltip":"Show tray icons"}\n'
+        fi
+        ;;
+    empty)
+        if [ "$(tray_count)" -eq 0 ]; then
+            printf '{"text":"no icons","class":"empty"}\n'
+        else
+            printf '{"text":"","class":"hidden"}\n'
+        fi
+        ;;
+esac

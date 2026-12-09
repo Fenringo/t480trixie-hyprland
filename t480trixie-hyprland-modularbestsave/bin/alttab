@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Fast FIFO client for the Alt+Tab switcher inside sysmenu-daemon.
+cmd="${1:-next}"
+dir="${XDG_RUNTIME_DIR:-/tmp/sysmenu-$(id -u)}"
+fifo="$dir/sysmenu.fifo"
+lock="$dir/sysmenu-daemon.lock"
+
+if [ -p "$fifo" ] && [ -e "$lock" ] && ! ( exec 8<"$lock" && flock -n 8 ) 2>/dev/null; then
+    timeout 0.5 sh -c 'printf "alttab %s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null && exit 0
+fi
+
+if [ -x "$HOME/.local/bin/sysmenu" ]; then
+    "$HOME/.local/bin/sysmenu" start >/dev/null 2>&1 || true
+    if [ -p "$fifo" ]; then
+        timeout 0.5 sh -c 'printf "alttab %s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null && exit 0
+    fi
+fi
+
+echo "alttab: sysmenu-daemon is not responding (run: sysmenu restart)" >&2
+exit 1

@@ -1,0 +1,1264 @@
+#!/usr/bin/env bash
+# Opt-in silent boot & Catppuccin Mocha Plymouth splash for ThinkPad T480 (Debian 13).
+# Runtime overrides:
+#   STYLE=ring|dots|bar
+#   BG=mocha|crust|black|wallpaper   BG_IMAGE=/path/to/wall.png
+#   LOGO=emblem|takkun|none|custom|/path/to/logo.png   (custom reads ~/.config/plymouth/logo.png)
+#   FADE=black|bgrt|0   (default: black for clean GRUB boot; use bgrt with setup-zeroblink-boot.sh / systemd-boot; 1 = alias for black)
+#   HIDE_GRUB=1|0
+# To completely revert everything:
+#   ~/.local/bin/apply-bootsplash --uninstall
+set -euo pipefail
+
+STAMP="$(date +%s)"
+THEME_DIR="/usr/share/plymouth/themes/catppuccin-mocha"
+BACKUP_DIR="/var/backups/t480-bootsplash"
+
+if [ "${1:-}" = "--uninstall" ] || [ "${1:-}" = "uninstall" ]; then
+    echo "Removing Catppuccin Mocha Plymouth splash and restoring default boot settings..."
+    sudo rm -f /etc/systemd/system/greetd.service.d/plymouth.conf
+    sudo rm -f /etc/systemd/system/plymouth-quit.service.d/retain-splash.conf
+    sudo rm -f /etc/systemd/system/plymouth-quit-wait.service.d/timeout.conf
+    sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/greetd.service.d 2>/dev/null || true
+    sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/plymouth-quit.service.d 2>/dev/null || true
+    sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/plymouth-quit-wait.service.d 2>/dev/null || true
+    sudo systemctl daemon-reload
+
+    if [ -f /etc/greetd/environments ]; then
+        sudo cp /etc/greetd/environments "/etc/greetd/environments.bak-${STAMP}"
+        grep -vx 'start-hyprland-quiet' /etc/greetd/environments | sudo tee /etc/greetd/environments.tmp >/dev/null || true
+        sudo mv /etc/greetd/environments.tmp /etc/greetd/environments
+        sudo chmod 0644 /etc/greetd/environments
+    fi
+    sudo rm -f /usr/local/bin/start-hyprland-quiet
+
+    # Restore original /etc/grub.d/10_linux only if our patch marker is still present
+    # (never downgrade a newer file replaced by an apt upgrade of grub-common)
+    if [ -f /etc/grub.d/10_linux ] && grep -q 't480-bootsplash' /etc/grub.d/10_linux; then
+        if [ -f "$BACKUP_DIR/10_linux.orig" ]; then
+            sudo install -m 0755 -o root -g root "$BACKUP_DIR/10_linux.orig" /etc/grub.d/10_linux
+        else
+            sudo /usr/bin/python3 - <<'GRUB10_UNDO'
+import re
+p = "/etc/grub.d/10_linux"
+txt = open(p, "r", encoding="utf-8").read()
+txt = re.sub(r'^quiet_boot="1"[ \t]*# t480-bootsplash$', 'quiet_boot="0"', txt, flags=re.M)
+txt = re.sub(r'^([ \t]*)# t480-bootsplash: ', r'\1', txt, flags=re.M)
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+GRUB10_UNDO
+            sudo chmod 0755 /etc/grub.d/10_linux
+        fi
+    fi
+    sudo rm -f "$BACKUP_DIR/10_linux.orig"
+
+    if [ -f /etc/default/grub ]; then
+        sudo cp /etc/default/grub "/etc/default/grub.bak-${STAMP}"
+        sudo /usr/bin/python3 - <<'GRUB_UNDO'
+import re, sys
+path = sys.argv[1] if len(sys.argv) > 1 else "/etc/default/grub"
+txt = open(path, "r", encoding="utf-8").read()
+drop = {
+    "splash",
+    "loglevel=3",
+    "systemd.show_status=auto",
+    "rd.udev.log_level=3",
+    "udev.log_level=3",
+    "vt.global_cursor_default=0",
+}
+def clean_cmdline(m):
+    q = m.group(1)
+    tokens = [t for t in m.group(2).split() if t not in drop]
+    if "quiet" not in tokens:
+        tokens.insert(0, "quiet")
+    return f"GRUB_CMDLINE_LINUX_DEFAULT={q}{' '.join(tokens)}{q}"
+txt = re.sub(r'''^GRUB_CMDLINE_LINUX_DEFAULT=(["'])(.*?)\1''', clean_cmdline, txt, count=1, flags=re.M)
+txt = re.sub(r'^GRUB_HIDDEN_TIMEOUT_QUIET=.*\n?', '', txt, flags=re.M)
+txt = re.sub(r'''^GRUB_GFXPAYLOAD_LINUX=["']?keep["']?[ \t]*\n?''', '', txt, flags=re.M)
+txt = re.sub(r'''^GRUB_TERMINAL_OUTPUT=["']?console["']?[ \t]*\n?''', '', txt, flags=re.M)
+if re.search(r'''^GRUB_TIMEOUT_STYLE=["']?hidden["']?[ \t]*$''', txt, re.M):
+    txt = re.sub(r'^GRUB_TIMEOUT_STYLE=.*$', 'GRUB_TIMEOUT_STYLE=menu', txt, count=1, flags=re.M)
+    if re.search(r'''^GRUB_TIMEOUT=["']?[01]["']?[ \t]*$''', txt, re.M):
+        txt = re.sub(r'^GRUB_TIMEOUT=.*$', 'GRUB_TIMEOUT=5', txt, count=1, flags=re.M)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(txt)
+GRUB_UNDO
+        sudo update-grub
+    fi
+
+    # Restore original /etc/plymouth/plymouthd.conf (removes ShowDelay=0 override)
+    if [ -f "$BACKUP_DIR/plymouthd.conf.orig" ]; then
+        sudo install -m 0644 -o root -g root "$BACKUP_DIR/plymouthd.conf.orig" /etc/plymouth/plymouthd.conf
+        sudo rm -f "$BACKUP_DIR/plymouthd.conf.orig"
+    elif [ -f /etc/plymouth/plymouthd.conf ]; then
+        sudo /usr/bin/python3 - <<'PLY_UNDO'
+import re
+p = "/etc/plymouth/plymouthd.conf"
+txt = open(p, "r", encoding="utf-8").read()
+txt = re.sub(r'^[ \t]*ShowDelay=0[ \t]*\n?', '', txt, flags=re.M)
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+PLY_UNDO
+    fi
+    sudo rmdir --ignore-fail-on-non-empty "$BACKUP_DIR" 2>/dev/null || true
+
+    sudo rm -rf "$THEME_DIR"
+    if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+        sudo plymouth-set-default-theme -R details >/dev/null 2>&1 || sudo update-initramfs -u
+    fi
+    echo "Reverted silent boot & Plymouth theme. You can now reboot safely."
+    exit 0
+fi
+
+STYLE="${STYLE:-ring}"
+BG="${BG:-crust}"
+BG_IMAGE="${BG_IMAGE:-}"
+LOGO="${LOGO:-takkun}"
+FADE="${FADE:-black}"
+HIDE_GRUB="${HIDE_GRUB:-1}"
+ACCENT="cba6f7"
+SECONDARY="89b4fa"
+TERTIARY="f5c2e7"
+
+# Accept legacy FADE=1 as alias for FADE=black
+if [ "$FADE" = "1" ]; then
+    FADE="black"
+fi
+
+case "$STYLE" in
+    ring|dots|bar) ;;
+    *) echo "Invalid STYLE '$STYLE'. Use: ring, dots, or bar." >&2; exit 1 ;;
+esac
+case "$BG" in
+    mocha|crust|black|wallpaper) ;;
+    *) echo "Invalid BG '$BG'. Use: mocha, crust, black, or wallpaper." >&2; exit 1 ;;
+esac
+case "$FADE" in
+    bgrt|black|0) ;;
+    *) echo "Invalid FADE '$FADE'. Use: bgrt, black, or 0." >&2; exit 1 ;;
+esac
+case "$HIDE_GRUB" in
+    0|1) ;;
+    *) echo "Invalid HIDE_GRUB '$HIDE_GRUB'. Use: 0 or 1." >&2; exit 1 ;;
+esac
+
+# Check /boot free space (>= 100 MB) before rebuilding initramfs
+if [ -d /boot ]; then
+    avail_kb=$(df -Pk /boot | awk 'NR==2 {print $4}')
+    if [ -n "${avail_kb:-}" ] && [ "$avail_kb" -lt 102400 ]; then
+        echo "Aborting: less than 100 MB free on /boot ($((avail_kb / 1024)) MB available). Free space (e.g. sudo apt autoremove) before rebuilding initramfs." >&2
+        exit 1
+    fi
+fi
+
+convert_to_png() {
+    local src="$1" dst="$2"
+    [ -f "$src" ] || return 1
+    if /usr/bin/python3 -c 'import sys; d=open(sys.argv[1],"rb").read(8); sys.exit(0 if d==b"\x89PNG\r\n\x1a\n" else 1)' "$src"; then
+        cp "$src" "$dst"
+        return 0
+    fi
+    if /usr/bin/python3 -c 'import sys; from PIL import Image; Image.open(sys.argv[1]).convert("RGBA").save(sys.argv[2], "PNG")' "$src" "$dst" 2>/dev/null; then
+        return 0
+    fi
+    if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -loglevel error -y -i "$src" "$dst" 2>/dev/null; then
+        return 0
+    fi
+    if command -v convert >/dev/null 2>&1 && convert "$src" "$dst" 2>/dev/null; then
+        return 0
+    fi
+    return 2
+}
+
+echo "Configuring silent boot & splash (style: ${STYLE}, bg: ${BG}, logo: ${LOGO}, fade: ${FADE}, hide GRUB: ${HIDE_GRUB})..."
+
+pkgs=()
+command -v plymouth >/dev/null 2>&1 || pkgs+=(plymouth)
+if [ ! -f /usr/lib/x86_64-linux-gnu/plymouth/script.so ] && [ ! -f /usr/lib/plymouth/script.so ]; then
+    pkgs+=(plymouth-themes)
+fi
+if [ "${#pkgs[@]}" -gt 0 ]; then
+    sudo apt-get update -qq
+    sudo apt-get install -y "${pkgs[@]}"
+fi
+
+# 1. Early Intel KMS (i915) so native panel resolution activates before Plymouth starts
+if [ -f /etc/initramfs-tools/modules ]; then
+    if ! grep -qxE '\s*i915\s*' /etc/initramfs-tools/modules; then
+        sudo cp /etc/initramfs-tools/modules "/etc/initramfs-tools/modules.bak-${STAMP}"
+        echo "i915" | sudo tee -a /etc/initramfs-tools/modules >/dev/null
+    fi
+fi
+
+# 2. Build & install Catppuccin Mocha Plymouth theme (pure Python 3 stdlib, zero pip deps)
+TMP_THEME="$(mktemp -d)"
+BGRT_TMP=""
+trap 'rm -rf "$TMP_THEME" "${BGRT_TMP:-}"' EXIT
+
+/usr/bin/python3 - "$TMP_THEME" "$STYLE" "$ACCENT" "$SECONDARY" "$TERTIARY" "$LOGO" <<'PY_EOF'
+import math, os, struct, sys, zlib
+
+out_dir, style, acc_hex, sec_hex, ter_hex = sys.argv[1:6]
+logo_mode = sys.argv[6] if len(sys.argv) > 6 else "emblem"
+
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+def write_png(path, w, h, rows):
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+    def chunk(tag, data):
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+def write_solid(path, r, g, b, a):
+    row = bytes([r, g, b, a]) * 4
+    write_png(path, 4, 4, [row] * 4)
+
+def clamp01(v):
+    return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
+
+def mix(c1, c2, t):
+    return (
+        int(c1[0] + (c2[0] - c1[0]) * t + 0.5),
+        int(c1[1] + (c2[1] - c1[1]) * t + 0.5),
+        int(c1[2] + (c2[2] - c1[2]) * t + 0.5),
+    )
+
+def sd_round_box(px, py, bx, by, r):
+    qx = abs(px) - bx + r
+    qy = abs(py) - by + r
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+
+acc = hex_rgb(acc_hex)
+sec = hex_rgb(sec_hex)
+ter = hex_rgb(ter_hex)
+crust = (17, 17, 27)
+mantle = (24, 24, 37)
+surface0 = (49, 50, 68)
+surface1 = (69, 71, 90)
+text_col = (205, 214, 244)
+
+# Tiny 4x4 overlays scaled inside Plymouth (negligible initramfs footprint)
+write_solid(os.path.join(out_dir, "black.png"), 0, 0, 0, 255)
+write_solid(os.path.join(out_dir, "scrim.png"), 17, 17, 27, 158)
+
+def render_logo():
+    w = h = 76
+    rows = []
+    for y in range(h):
+        row = bytearray(w * 4)
+        for x in range(w):
+            px = x - (w - 1) * 0.5
+            py = y - (h - 1) * 0.5
+            d_out = sd_round_box(px, py, 32.0, 32.0, 14.0)
+            a_out = clamp01(0.5 - d_out)
+            if a_out <= 0.0:
+                continue
+            d_in = sd_round_box(px, py, 29.5, 29.5, 11.5)
+            t_grad = clamp01((px - py) / 64.0 + 0.5)
+            border_col = mix(acc, sec, t_grad)
+            a_in = clamp01(0.5 - d_in)
+            r = border_col[0] * (1.0 - a_in) + mantle[0] * a_in
+            g = border_col[1] * (1.0 - a_in) + mantle[1] * a_in
+            b = border_col[2] * (1.0 - a_in) + mantle[2] * a_in
+            p_left = clamp01(0.5 - sd_round_box(px + 8.0, py, 6.0, 13.5, 3.0))
+            p_tr = clamp01(0.5 - sd_round_box(px - 8.0, py + 7.5, 6.0, 6.0, 3.0))
+            p_br = clamp01(0.5 - sd_round_box(px - 8.0, py - 7.5, 6.0, 6.0, 3.0))
+            for alpha, col in ((p_left, acc), (p_tr, sec), (p_br, surface1)):
+                if alpha > 0.0:
+                    r = r * (1.0 - alpha) + col[0] * alpha
+                    g = g * (1.0 - alpha) + col[1] * alpha
+                    b = b * (1.0 - alpha) + col[2] * alpha
+            idx = x * 4
+            row[idx] = int(r + 0.5)
+            row[idx + 1] = int(g + 0.5)
+            row[idx + 2] = int(b + 0.5)
+            row[idx + 3] = int(a_out * 255.0 + 0.5)
+        rows.append(row)
+    write_png(os.path.join(out_dir, "logo.png"), w, h, rows)
+
+def render_takkun():
+    grid = [
+        "..............##...................##.",
+        ".............#####...............#####",
+        ".............#######...........#######",
+        ".............########.........########",
+        ".............##########.....##########",
+        "..............#######################.",
+        "##............#######################.",
+        "###...........#######################.",
+        ".###...........#####################..",
+        ".###...........#####################..",
+        "..###...........###################...",
+        "..####.........#####################..",
+        "...###.........##EEEEE#EE#EE#EEEEE##..",
+        "....###........##EEEEE#EE#EE#EEEEE##..",
+        "....####........##EEEEEE###EEEEEE##...",
+        ".....####.......###EEEE#####EEEE#####.",
+        "......############################....",
+        ".......############################...",
+        ".......#########################...#..",
+        ".......#######################..#.....",
+        "......#######################....#....",
+        "......#######################.........",
+        "......########################........",
+        "......##########...####...####........",
+        ".....#####..####...####....####.......",
+        ".....####....####...###.....###.......",
+        ".....###......###...###......###......",
+        ".....###......###....##.......##......",
+        ".....##........##....##...............",
+    ]
+    cols, rows_n = len(grid[0]), len(grid)
+    sc, pad = 4, 2
+    w, h = cols * sc + pad * 2, rows_n * sc + pad * 2
+    buf = [bytearray(w * 4) for _ in range(h)]
+    def fill_rect(rx, ry, rw, rh, col):
+        px_bytes = bytes((col[0], col[1], col[2], 255))
+        for yy in range(ry, ry + rh):
+            row_b = buf[yy]
+            for xx in range(rx, rx + rw):
+                i = xx * 4
+                row_b[i:i + 4] = px_bytes
+    for r_i, line in enumerate(grid):
+        for c_i, ch in enumerate(line):
+            if ch != ".":
+                fill_rect(c_i * sc, r_i * sc, sc + pad * 2, sc + pad * 2, acc)
+    for r_i, line in enumerate(grid):
+        for c_i, ch in enumerate(line):
+            if ch == "#":
+                fill_rect(c_i * sc + pad, r_i * sc + pad, sc, sc, crust)
+            elif ch == "E":
+                fill_rect(c_i * sc + pad, r_i * sc + pad, sc, sc, text_col)
+    write_png(os.path.join(out_dir, "logo.png"), w, h, buf)
+
+def render_circle(path, size, radius, col):
+    rows = []
+    c = (size - 1) * 0.5
+    for y in range(size):
+        row = bytearray(size * 4)
+        for x in range(size):
+            a = clamp01(0.5 - (math.hypot(x - c, y - c) - radius))
+            if a > 0.0:
+                idx = x * 4
+                row[idx], row[idx + 1], row[idx + 2], row[idx + 3] = col[0], col[1], col[2], int(a * 255 + 0.5)
+        rows.append(row)
+    write_png(path, size, size, rows)
+
+def render_luks_assets():
+    w, h = 264, 40
+    rows = []
+    for y in range(h):
+        row = bytearray(w * 4)
+        for x in range(w):
+            px = x - (w - 1) * 0.5
+            py = y - (h - 1) * 0.5
+            a_out = clamp01(0.5 - sd_round_box(px, py, 130.0, 18.0, 10.0))
+            if a_out <= 0.0:
+                continue
+            a_in = clamp01(0.5 - sd_round_box(px, py, 128.4, 16.4, 8.4))
+            r = acc[0] * (1.0 - a_in) + mantle[0] * a_in
+            g = acc[1] * (1.0 - a_in) + mantle[1] * a_in
+            b = acc[2] * (1.0 - a_in) + mantle[2] * a_in
+            idx = x * 4
+            row[idx], row[idx + 1], row[idx + 2], row[idx + 3] = int(r + 0.5), int(g + 0.5), int(b + 0.5), int(a_out * 242 + 0.5)
+        rows.append(row)
+    write_png(os.path.join(out_dir, "luks_box.png"), w, h, rows)
+    render_circle(os.path.join(out_dir, "bullet.png"), 10, 3.6, text_col)
+
+if logo_mode == "takkun":
+    render_takkun()
+else:
+    render_logo()
+render_luks_assets()
+
+if style == "ring":
+    size = 44
+    c = (size - 1) * 0.5
+    rad = 15.5
+    half_w = 1.65
+    arc_len = math.radians(108.0)
+    for f in range(36):
+        head = (f / 36.0) * math.tau - math.pi * 0.5
+        tail = head - arc_len
+        hx, hy = math.cos(head) * rad, math.sin(head) * rad
+        tx, ty = math.cos(tail) * rad, math.sin(tail) * rad
+        rows = []
+        for y in range(size):
+            row = bytearray(size * 4)
+            for x in range(size):
+                px = x - c
+                py = y - c
+                dist = math.hypot(px, py)
+                ring_a = clamp01(0.5 - (abs(dist - rad) - half_w))
+                ang = math.atan2(py, px)
+                delta = (head - ang) % math.tau
+                arc_a = 0.0
+                if delta <= arc_len:
+                    arc_a = ring_a
+                    t_arc = 1.0 - delta / arc_len
+                else:
+                    cap_h = clamp01(0.5 - (math.hypot(px - hx, py - hy) - half_w))
+                    cap_t = clamp01(0.5 - (math.hypot(px - tx, py - ty) - half_w))
+                    if cap_h >= cap_t and cap_h > 0.0:
+                        arc_a = cap_h
+                        t_arc = 1.0
+                    elif cap_t > 0.0:
+                        arc_a = cap_t
+                        t_arc = 0.0
+                    else:
+                        t_arc = 0.0
+                bg_a = ring_a * 0.90
+                out_a = arc_a + bg_a * (1.0 - arc_a)
+                if out_a <= 0.0:
+                    continue
+                fg_col = mix(sec, acc, t_arc)
+                r = (fg_col[0] * arc_a + surface0[0] * bg_a * (1.0 - arc_a)) / out_a
+                g = (fg_col[1] * arc_a + surface0[1] * bg_a * (1.0 - arc_a)) / out_a
+                b = (fg_col[2] * arc_a + surface0[2] * bg_a * (1.0 - arc_a)) / out_a
+                idx = x * 4
+                row[idx], row[idx + 1], row[idx + 2], row[idx + 3] = int(r + 0.5), int(g + 0.5), int(b + 0.5), int(out_a * 255 + 0.5)
+            rows.append(row)
+        write_png(os.path.join(out_dir, f"ring_{f:02d}.png"), size, size, rows)
+elif style == "dots":
+    for i, col in enumerate((acc, sec, ter)):
+        render_circle(os.path.join(out_dir, f"dot_{i}.png"), 14, 4.6, col)
+elif style == "bar":
+    def render_pill(path, w, h, c_left, c_right):
+        rows = []
+        for y in range(h):
+            row = bytearray(w * 4)
+            for x in range(w):
+                px = x - (w - 1) * 0.5
+                py = y - (h - 1) * 0.5
+                a = clamp01(0.5 - sd_round_box(px, py, (w - 2) * 0.5, (h - 2) * 0.5, (h - 2) * 0.5))
+                if a > 0.0:
+                    col = mix(c_left, c_right, x / max(1, w - 1))
+                    idx = x * 4
+                    row[idx], row[idx + 1], row[idx + 2], row[idx + 3] = col[0], col[1], col[2], int(a * 255 + 0.5)
+            rows.append(row)
+        write_png(path, w, h, rows)
+    render_pill(os.path.join(out_dir, "track.png"), 208, 8, surface0, surface0)
+    render_pill(os.path.join(out_dir, "fill.png"), 68, 8, acc, sec)
+PY_EOF
+
+# Resolve background mode (wallpaper -> bg.png capped at 8 MB to keep /boot initrd lean)
+RESOLVED_BG="$BG"
+if [ "$BG" = "wallpaper" ]; then
+    src_bg="$BG_IMAGE"
+    if [ -z "$src_bg" ]; then
+        for cand in "$HOME/Pictures/wall.png" "$HOME/Pictures/wall.jpg" "$HOME/Pictures/wall.jpeg"; do
+            if [ -f "$cand" ]; then
+                src_bg="$cand"
+                break
+            fi
+        done
+    fi
+    if [ -n "$src_bg" ] && convert_to_png "$src_bg" "$TMP_THEME/bg.png"; then
+        bg_bytes=$(wc -c < "$TMP_THEME/bg.png")
+        if [ "$bg_bytes" -gt 8388608 ]; then
+            echo "Note: wallpaper PNG is > 8 MB ($((bg_bytes / 1048576)) MB); skipping to avoid bloating /boot initramfs. Falling back to Mocha gradient."
+            rm -f "$TMP_THEME/bg.png"
+            RESOLVED_BG="mocha"
+        else
+            echo "Using boot splash wallpaper: $src_bg"
+        fi
+    else
+        echo "Note: no PNG wallpaper found (or install python3-pil/ffmpeg for JPG). Falling back to Mocha gradient."
+        RESOLVED_BG="mocha"
+    fi
+fi
+
+# Resolve logo mode: emblem | takkun | none | custom (~/.config/plymouth/logo.png) | /path/to/file.png
+SHOW_LOGO=1
+if [ "$LOGO" = "none" ]; then
+    SHOW_LOGO=0
+    rm -f "$TMP_THEME/logo.png"
+elif [ "$LOGO" != "emblem" ] && [ "$LOGO" != "takkun" ]; then
+    src_logo="$LOGO"
+    if [ "$LOGO" = "custom" ]; then
+        src_logo="$HOME/.config/plymouth/logo.png"
+    fi
+    if convert_to_png "$src_logo" "$TMP_THEME/logo.png"; then
+        echo "Using custom boot splash logo: $src_logo"
+    else
+        echo "Note: custom logo not found or not PNG at '$src_logo'. Keeping Mocha emblem."
+    fi
+fi
+
+# Resolve optional firmware ThinkPad logo (ACPI BGRT) for coordinate-accurate fade-out on boot
+RESOLVED_FADE="$FADE"
+BGRT_X=-1
+BGRT_Y=-1
+BGRT_REF_W=0
+BGRT_REF_H=0
+
+if [ "$FADE" = "bgrt" ]; then
+    bgrt_dir="/sys/firmware/acpi/bgrt"
+    if sudo test -f "$bgrt_dir/image" && sudo test -f "$bgrt_dir/xoffset" && sudo test -f "$bgrt_dir/yoffset"; then
+        bgrt_status="$(sudo cat "$bgrt_dir/status" 2>/dev/null | tr -dc '0-9' || true)"
+        bgrt_type="$(sudo cat "$bgrt_dir/type" 2>/dev/null | tr -dc '0-9' || true)"
+        bgrt_status="${bgrt_status:-0}"
+        bgrt_type="${bgrt_type:-0}"
+        # ACPI BGRT status bit 0 = displayed (1), bits 2:1 = orientation (0 = 0 deg); type 0 = BMP
+        if [ "$bgrt_status" = "1" ] && [ "$bgrt_type" = "0" ]; then
+            BGRT_TMP="$(mktemp)"
+            bgrt_ok=0
+            if sudo cat "$bgrt_dir/image" > "$BGRT_TMP" 2>/dev/null && [ -s "$BGRT_TMP" ]; then
+                if /usr/bin/python3 - "$BGRT_TMP" "$TMP_THEME/bgrt.png" <<'BGRT_PY'
+import struct, sys, zlib
+
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+if len(data) < 54 or data[:2] != b"BM":
+    sys.exit(1)
+
+px_offset = struct.unpack_from("<I", data, 10)[0]
+dib_size = struct.unpack_from("<I", data, 14)[0]
+if dib_size < 40 or 14 + dib_size > len(data):
+    sys.exit(1)
+
+w, h_raw, planes, bpp, comp = struct.unpack_from("<iiHHI", data, 18)
+top_down = h_raw < 0
+h = -h_raw if top_down else h_raw
+if planes != 1 or w < 1 or h < 1 or w > 8192 or h > 8192:
+    sys.exit(1)
+
+stride = ((w * bpp + 31) // 32) * 4
+if px_offset + stride * h > len(data):
+    sys.exit(1)
+
+def mask_shift_scale(mask):
+    if mask == 0:
+        return (0, 0)
+    shift = (mask & -mask).bit_length() - 1
+    maxv = mask >> shift
+    return (shift, maxv)
+
+rows = []
+all_alpha_zero = True
+
+if bpp == 24 and comp == 0:
+    all_alpha_zero = False
+    for y in range(h):
+        sy = y if top_down else (h - 1 - y)
+        base = px_offset + sy * stride
+        row = bytearray(w * 4)
+        for x in range(w):
+            p = base + x * 3
+            row[x * 4] = data[p + 2]
+            row[x * 4 + 1] = data[p + 1]
+            row[x * 4 + 2] = data[p]
+            row[x * 4 + 3] = 255
+        rows.append(row)
+elif bpp == 32 and comp in (0, 3, 6):
+    if comp in (3, 6):
+        if dib_size >= 56 or (comp == 6 and 54 + 16 <= px_offset and 54 + 16 <= len(data)):
+            rm, gm, bm, am = struct.unpack_from("<IIII", data, 54)
+        elif dib_size >= 52 or (54 + 12 <= px_offset and 54 + 12 <= len(data)):
+            rm, gm, bm = struct.unpack_from("<III", data, 54)
+            am = 0
+        else:
+            sys.exit(1)
+        rs, rmax = mask_shift_scale(rm)
+        gs, gmax = mask_shift_scale(gm)
+        bs, bmax = mask_shift_scale(bm)
+        ash, amax = mask_shift_scale(am)
+        if not (rmax and gmax and bmax):
+            sys.exit(1)
+    for y in range(h):
+        sy = y if top_down else (h - 1 - y)
+        base = px_offset + sy * stride
+        row = bytearray(w * 4)
+        for x in range(w):
+            p = base + x * 4
+            if comp == 0:
+                b, g, r, a = data[p], data[p + 1], data[p + 2], data[p + 3]
+            else:
+                v = struct.unpack_from("<I", data, p)[0]
+                r = ((v & rm) >> rs) * 255 // rmax
+                g = ((v & gm) >> gs) * 255 // gmax
+                b = ((v & bm) >> bs) * 255 // bmax
+                a = (((v & am) >> ash) * 255 // amax) if amax else 0
+            if a != 0:
+                all_alpha_zero = False
+            row[x * 4] = r
+            row[x * 4 + 1] = g
+            row[x * 4 + 2] = b
+            row[x * 4 + 3] = a
+        rows.append(row)
+    # UEFI firmware BMPs commonly leave alpha byte 0x00 across the whole 32-bit image
+    if all_alpha_zero:
+        for row in rows:
+            for x in range(3, len(row), 4):
+                row[x] = 255
+elif bpp == 8 and comp == 0:
+    colors_used = struct.unpack_from("<I", data, 46)[0] or 256
+    pal_off = 14 + dib_size
+    if pal_off + colors_used * 4 > len(data):
+        sys.exit(1)
+    palette = [
+        (data[pal_off + i * 4 + 2], data[pal_off + i * 4 + 1], data[pal_off + i * 4], 255)
+        for i in range(colors_used)
+    ]
+    for y in range(h):
+        sy = y if top_down else (h - 1 - y)
+        base = px_offset + sy * stride
+        row = bytearray(w * 4)
+        for x in range(w):
+            idx = data[base + x]
+            r, g, b, a = palette[idx] if idx < len(palette) else (0, 0, 0, 255)
+            row[x * 4] = r
+            row[x * 4 + 1] = g
+            row[x * 4 + 2] = b
+            row[x * 4 + 3] = a
+        rows.append(row)
+else:
+    sys.exit(2)
+
+raw = b"".join(b"\x00" + bytes(r) for r in rows)
+def chunk(tag, payload):
+    return struct.pack("!I", len(payload)) + tag + payload + struct.pack("!I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+with open(dst, "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+BGRT_PY
+                then
+                    bgrt_ok=1
+                elif convert_to_png "$BGRT_TMP" "$TMP_THEME/bgrt.png"; then
+                    bgrt_ok=1
+                fi
+            fi
+            rm -f "$BGRT_TMP"
+            BGRT_TMP=""
+
+            if [ "$bgrt_ok" = "1" ] && [ -s "$TMP_THEME/bgrt.png" ]; then
+                bgrt_bytes=$(wc -c < "$TMP_THEME/bgrt.png")
+                if [ "$bgrt_bytes" -le 4194304 ]; then
+                    rx="$(sudo cat "$bgrt_dir/xoffset" 2>/dev/null | tr -dc '0-9' || true)"
+                    ry="$(sudo cat "$bgrt_dir/yoffset" 2>/dev/null | tr -dc '0-9' || true)"
+                    if [ -n "$rx" ] && [ -n "$ry" ]; then
+                        BGRT_X="$rx"
+                        BGRT_Y="$ry"
+                        for mfile in /sys/class/drm/card*-eDP-*/modes; do
+                            [ -r "$mfile" ] || continue
+                            first_mode="$(head -n1 "$mfile" 2>/dev/null || true)"
+                            if [[ "$first_mode" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+                                BGRT_REF_W="${BASH_REMATCH[1]}"
+                                BGRT_REF_H="${BASH_REMATCH[2]}"
+                                break
+                            fi
+                        done
+                        echo "Captured ACPI BGRT ThinkPad logo at (${BGRT_X}, ${BGRT_Y}) ref ${BGRT_REF_W}x${BGRT_REF_H}."
+                    else
+                        rm -f "$TMP_THEME/bgrt.png"
+                        RESOLVED_FADE="black"
+                    fi
+                else
+                    echo "Note: BGRT image > 4 MB; falling back to FADE=black."
+                    rm -f "$TMP_THEME/bgrt.png"
+                    RESOLVED_FADE="black"
+                fi
+            else
+                echo "Note: could not decode ACPI BGRT BMP; falling back to FADE=black."
+                rm -f "$TMP_THEME/bgrt.png"
+                RESOLVED_FADE="black"
+            fi
+        else
+            echo "Note: ACPI BGRT firmware logo inactive or rotated (status=${bgrt_status}, type=${bgrt_type}); falling back to FADE=black."
+            RESOLVED_FADE="black"
+        fi
+    else
+        echo "Note: /sys/firmware/acpi/bgrt not available; falling back to FADE=black."
+        RESOLVED_FADE="black"
+    fi
+fi
+
+cat > "$TMP_THEME/catppuccin-mocha.plymouth" <<'PLYMETA_EOF'
+[Plymouth Theme]
+Name=Catppuccin Mocha
+Description=Minimal Catppuccin Mocha boot splash for ThinkPad T480 (Debian 13)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/catppuccin-mocha
+ScriptFile=/usr/share/plymouth/themes/catppuccin-mocha/catppuccin-mocha.script
+PLYMETA_EOF
+
+cat > "$TMP_THEME/catppuccin-mocha.script" <<CFG_EOF
+# Catppuccin Mocha minimal boot splash (${STYLE}) — Debian 13 Plymouth script
+bg_mode = "${RESOLVED_BG}";
+show_logo = ${SHOW_LOGO};
+logo_max_dim = 160;
+fade_mode = "${RESOLVED_FADE}";
+bgrt_x = ${BGRT_X};
+bgrt_y = ${BGRT_Y};
+bgrt_ref_w = ${BGRT_REF_W};
+bgrt_ref_h = ${BGRT_REF_H};
+
+CFG_EOF
+
+cat >> "$TMP_THEME/catppuccin-mocha.script" <<'PLYSETUP_EOF'
+# Background fill (mocha gradient | crust | black | wallpaper + dark scrim)
+if (bg_mode == "black") {
+    Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+    Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+} else if (bg_mode == "crust" || bg_mode == "wallpaper") {
+    Window.SetBackgroundTopColor(0.067, 0.067, 0.106);
+    Window.SetBackgroundBottomColor(0.067, 0.067, 0.106);
+} else {
+    Window.SetBackgroundTopColor(0.118, 0.118, 0.180);
+    Window.SetBackgroundBottomColor(0.067, 0.067, 0.106);
+}
+
+wx = Window.GetX();
+wy = Window.GetY();
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+cx = wx + sw / 2;
+cy = wy + sh / 2;
+
+if (bg_mode == "wallpaper") {
+    raw_bg = Image("bg.png");
+    bw = raw_bg.GetWidth();
+    bh = raw_bg.GetHeight();
+    if (bw > 0 && bh > 0) {
+        sx = sw / bw;
+        sy = sh / bh;
+        sc = sx;
+        if (sy > sc) sc = sy;
+        nw = Math.Int(bw * sc + 0.5);
+        nh = Math.Int(bh * sc + 0.5);
+        bg_spr = Sprite(raw_bg.Scale(nw, nh));
+        bg_spr.SetPosition(wx + (sw - nw) / 2, wy + (sh - nh) / 2, 0);
+    }
+    scrim_spr = Sprite(Image("scrim.png").Scale(sw, sh));
+    scrim_spr.SetPosition(wx, wy, 1);
+}
+
+# Optional centered logo (emblem, takkun, or custom PNG scaled to max 160px); omit for spinner-only
+spin_cy = cy;
+if (show_logo == 1) {
+    raw_logo = Image("logo.png");
+    lw = raw_logo.GetWidth();
+    lh = raw_logo.GetHeight();
+    max_dim = lw;
+    if (lh > max_dim) max_dim = lh;
+    if (max_dim > logo_max_dim) {
+        lsc = logo_max_dim / max_dim;
+        lw = Math.Int(lw * lsc + 0.5);
+        lh = Math.Int(lh * lsc + 0.5);
+        logo_img = raw_logo.Scale(lw, lh);
+    } else {
+        logo_img = raw_logo;
+    }
+    logo_top = cy - (lh + 64) / 2;
+    logo_spr = Sprite(logo_img);
+    logo_spr.SetPosition(cx - lw / 2, logo_top, 10);
+    spin_cy = logo_top + lh + 46;
+}
+
+# Smooth fade transition:
+# - fade_mode == "bgrt" (boot only): exact-coordinate ACPI ThinkPad logo fades out cleanly to black,
+#   then cross-dissolves into Catppuccin Mocha splash (never shown on shutdown/reboot).
+# - fade_mode == "black": smooth fade-in from pure black.
+fade_done = 1;
+has_black = 0;
+has_bgrt = 0;
+ply_mode = Plymouth.GetMode();
+
+if (fade_mode == "bgrt" || fade_mode == "black") {
+    fade_done = 0;
+    has_black = 1;
+    black_spr = Sprite(Image("black.png").Scale(sw, sh));
+    black_spr.SetPosition(wx, wy, 30);
+    black_spr.SetOpacity(1.0);
+}
+
+if (fade_mode == "bgrt" && ply_mode == "boot" && bgrt_x >= 0 && bgrt_y >= 0) {
+    raw_bgrt = Image("bgrt.png");
+    if (raw_bgrt) {
+        fw = raw_bgrt.GetWidth();
+        fh = raw_bgrt.GetHeight();
+        if (fw > 0 && fh > 0) {
+            if ((bgrt_ref_w == 0 || (sw == bgrt_ref_w && sh == bgrt_ref_h)) && (bgrt_x + fw <= sw) && (bgrt_y + fh <= sh)) {
+                bgrt_spr = Sprite(raw_bgrt);
+                bgrt_spr.SetPosition(wx + bgrt_x, wy + bgrt_y, 31);
+                bgrt_spr.SetOpacity(1.0);
+                has_bgrt = 1;
+            } else if (bgrt_ref_w > 0 && bgrt_ref_h > 0 && sw > 0 && sh > 0) {
+                rx_sc = sw / bgrt_ref_w;
+                ry_sc = sh / bgrt_ref_h;
+                ratio = rx_sc / ry_sc;
+                if (ratio >= 0.95 && ratio <= 1.05) {
+                    sfw = Math.Int(fw * rx_sc + 0.5);
+                    sfh = Math.Int(fh * ry_sc + 0.5);
+                    sfx = Math.Int(bgrt_x * rx_sc + 0.5);
+                    sfy = Math.Int(bgrt_y * ry_sc + 0.5);
+                    if (sfw > 0 && sfh > 0 && sfx + sfw <= sw && sfy + sfh <= sh) {
+                        bgrt_spr = Sprite(raw_bgrt.Scale(sfw, sfh));
+                        bgrt_spr.SetPosition(wx + sfx, wy + sfy, 31);
+                        bgrt_spr.SetOpacity(1.0);
+                        has_bgrt = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun update_fade (t) {
+    if (fade_done == 1) return;
+    if (has_bgrt == 1) {
+        if (t < 16) {
+            pb = t / 16.0;
+            eb = pb * pb * (3.0 - 2.0 * pb);
+            bgrt_spr.SetOpacity(1.0 - eb);
+        } else {
+            bgrt_spr.SetOpacity(0.0);
+        }
+        if (t >= 12 && t < 30) {
+            pk = (t - 12) / 18.0;
+            ek = pk * pk * (3.0 - 2.0 * pk);
+            black_spr.SetOpacity(1.0 - ek);
+        } else if (t >= 30) {
+            bgrt_spr.SetOpacity(0.0);
+            black_spr.SetOpacity(0.0);
+            fade_done = 1;
+        }
+    } else if (has_black == 1) {
+        if (t < 18) {
+            pk = t / 18.0;
+            ek = pk * pk * (3.0 - 2.0 * pk);
+            black_spr.SetOpacity(1.0 - ek);
+        } else {
+            black_spr.SetOpacity(0.0);
+            fade_done = 1;
+        }
+    } else {
+        fade_done = 1;
+    }
+}
+
+PLYSETUP_EOF
+
+case "$STYLE" in
+    dots)
+        cat >> "$TMP_THEME/catppuccin-mocha.script" <<'PLYANIM_EOF'
+dot_count = 3;
+dot_spacing = 22;
+dot_spr = [];
+dot_base_y = [];
+for (i = 0; i < dot_count; i++) {
+    img = Image("dot_" + i + ".png");
+    dot_spr[i] = Sprite(img);
+    dx = cx + (i - 1) * dot_spacing - img.GetWidth() / 2;
+    dy = spin_cy - img.GetHeight() / 2;
+    dot_spr[i].SetPosition(dx, dy, 12);
+    dot_base_y[i] = dy;
+}
+
+tick = 0;
+fun refresh_callback () {
+    update_fade(tick);
+    for (i = 0; i < dot_count; i++) {
+        phase = tick * 0.10 - i * 0.95;
+        wave = (Math.Sin(phase) + 1.0) * 0.5;
+        dot_spr[i].SetOpacity(0.28 + wave * 0.72);
+        dot_spr[i].SetY(dot_base_y[i] - wave * 5.0);
+    }
+    tick = tick + 1;
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+PLYANIM_EOF
+        ;;
+    bar)
+        cat >> "$TMP_THEME/catppuccin-mocha.script" <<'PLYANIM_EOF'
+track_img = Image("track.png");
+fill_img = Image("fill.png");
+track_x = cx - track_img.GetWidth() / 2;
+track_y = spin_cy - track_img.GetHeight() / 2;
+track_spr = Sprite(track_img);
+track_spr.SetPosition(track_x, track_y, 11);
+
+fill_spr = Sprite(fill_img);
+fill_spr.SetPosition(track_x, track_y, 12);
+max_offset = track_img.GetWidth() - fill_img.GetWidth();
+
+tick = 0;
+fun refresh_callback () {
+    update_fade(tick);
+    t = (Math.Sin(tick * 0.055) + 1.0) * 0.5;
+    eased = t * t * (3.0 - 2.0 * t);
+    fill_spr.SetX(track_x + eased * max_offset);
+    tick = tick + 1;
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+PLYANIM_EOF
+        ;;
+    *)
+        cat >> "$TMP_THEME/catppuccin-mocha.script" <<'PLYANIM_EOF'
+total_frames = 36;
+frames = [];
+for (i = 0; i < total_frames; i++) {
+    if (i < 10)
+        frames[i] = Image("ring_0" + i + ".png");
+    else
+        frames[i] = Image("ring_" + i + ".png");
+}
+
+ring_spr = Sprite(frames[0]);
+ring_spr.SetPosition(cx - frames[0].GetWidth() / 2, spin_cy - frames[0].GetHeight() / 2, 12);
+
+tick = 0;
+fun refresh_callback () {
+    update_fade(tick);
+    idx = Math.Int(tick / 1.5) % total_frames;
+    ring_spr.SetImage(frames[idx]);
+    tick = tick + 1;
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+PLYANIM_EOF
+        ;;
+esac
+
+cat >> "$TMP_THEME/catppuccin-mocha.script" <<'PLYLUKS_EOF'
+# ---- LUKS full-disk encryption password prompt (bullet dots, zero font deps) ----
+luks_box_img = Image("luks_box.png");
+luks_bullet_img = Image("bullet.png");
+luks_y = spin_cy + 42;
+luks_box = Sprite(luks_box_img);
+luks_box.SetPosition(cx - luks_box_img.GetWidth() / 2, luks_y, 40);
+luks_box.SetOpacity(0);
+bullets_spr = [];
+bullet_max = 18;
+for (bi = 0; bi < bullet_max; bi++) {
+    bullets_spr[bi] = Sprite(luks_bullet_img);
+    bullets_spr[bi].SetOpacity(0);
+}
+
+fun hide_password_dialog () {
+    luks_box.SetOpacity(0);
+    for (bi = 0; bi < bullet_max; bi++) {
+        bullets_spr[bi].SetOpacity(0);
+    }
+}
+
+fun display_normal_callback () {
+    hide_password_dialog();
+}
+
+fun display_password_callback (prompt, bullets) {
+    if (fade_done == 0) {
+        if (has_bgrt == 1) bgrt_spr.SetOpacity(0.0);
+        if (has_black == 1) black_spr.SetOpacity(0.0);
+        fade_done = 1;
+    }
+    luks_box.SetOpacity(1);
+    count = bullets;
+    if (count > bullet_max) count = bullet_max;
+    step = 13;
+    start_x = cx - (count * step) / 2 + 2;
+    by = luks_y + luks_box_img.GetHeight() / 2 - luks_bullet_img.GetHeight() / 2;
+    for (bi = 0; bi < bullet_max; bi++) {
+        if (bi < count) {
+            bullets_spr[bi].SetPosition(start_x + bi * step, by, 45);
+            bullets_spr[bi].SetOpacity(1);
+        } else {
+            bullets_spr[bi].SetOpacity(0);
+        }
+    }
+}
+
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+fun quit_callback () {
+    if (has_bgrt == 1) {
+        bgrt_spr.SetOpacity(0.0);
+    }
+    if (has_black == 1) {
+        black_spr.SetOpacity(0.0);
+    }
+}
+Plymouth.SetQuitFunction(quit_callback);
+PLYLUKS_EOF
+
+sudo install -d -m 0755 -o root -g root "$BACKUP_DIR"
+
+# 2b. Set ShowDelay=0 in /etc/plymouth/plymouthd.conf BEFORE rebuilding initramfs
+# (Debian's default ShowDelay=5 leaves a ~5-second black screen before Plymouth renders)
+sudo install -d -m 0755 -o root -g root /etc/plymouth
+if [ -f /etc/plymouth/plymouthd.conf ] && [ ! -f "$BACKUP_DIR/plymouthd.conf.orig" ]; then
+    sudo install -m 0644 -o root -g root /etc/plymouth/plymouthd.conf "$BACKUP_DIR/plymouthd.conf.orig"
+fi
+sudo /usr/bin/python3 - <<'PLYCONF_PY'
+import os, re
+p = "/etc/plymouth/plymouthd.conf"
+txt = open(p, "r", encoding="utf-8").read() if os.path.exists(p) else ""
+if txt and not txt.endswith("\n"):
+    txt += "\n"
+
+if not re.search(r'^[ \t]*\[Daemon\][ \t]*$', txt, re.M):
+    txt = txt + ("[Daemon]\nTheme=catppuccin-mocha\nShowDelay=0\nDeviceTimeout=5\n")
+else:
+    def set_daemon_kv(src, key, val):
+        # Match [Daemon] body up to next section header or EOF
+        m_sec = re.search(r'(^[ \t]*\[Daemon\][ \t]*\n)([\s\S]*?)(?=^[ \t]*\[|\Z)', src, re.M)
+        if not m_sec:
+            return src
+        head, body = m_sec.group(1), m_sec.group(2)
+        active_pat = re.compile(rf'^[ \t]*{re.escape(key)}=.*$', re.M)
+        comment_pat = re.compile(rf'^[ \t]*#[ \t]*{re.escape(key)}=.*$', re.M)
+        if active_pat.search(body):
+            # Update first active key and drop any duplicate active keys so nothing overrides it
+            seen = [False]
+            def repl(_m):
+                if not seen[0]:
+                    seen[0] = True
+                    return f"{key}={val}"
+                return ""
+            body = active_pat.sub(repl, body)
+            body = re.sub(r'\n{3,}', '\n\n', body)
+        elif comment_pat.search(body):
+            body = comment_pat.sub(f"{key}={val}", body, count=1)
+        else:
+            body = (body.rstrip("\n") + "\n" if body.strip("\n") else "") + f"{key}={val}\n"
+        if body and not body.endswith("\n"):
+            body += "\n"
+        return src[:m_sec.start()] + head + body + src[m_sec.end():]
+
+    txt = set_daemon_kv(txt, "Theme", "catppuccin-mocha")
+    txt = set_daemon_kv(txt, "ShowDelay", "0")
+    txt = set_daemon_kv(txt, "DeviceTimeout", "5")
+
+with open(p, "w", encoding="utf-8") as f:
+    f.write(txt)
+PLYCONF_PY
+sudo chmod 0644 /etc/plymouth/plymouthd.conf
+
+sudo rm -rf "$THEME_DIR"
+sudo install -d -m 0755 -o root -g root "$THEME_DIR"
+sudo install -m 0644 -o root -g root "$TMP_THEME"/* "$THEME_DIR/"
+sudo plymouth-set-default-theme -R catppuccin-mocha
+
+# 3. Silent kernel args + optional hidden GRUB (1s window so Esc/Shift still works for recovery)
+# Also eliminates "Loading Linux ..." / "Loading initial ramdisk ..." and slow gfxterm row-by-row repaint
+if [ -f /etc/default/grub ]; then
+    grub_bak="/etc/default/grub.bak-${STAMP}"
+    sudo cp /etc/default/grub "$grub_bak"
+    grub10_patched=0
+    grub10_run_bak=""
+
+    sudo /usr/bin/python3 - "$HIDE_GRUB" <<'GRUB_PY'
+import re, sys
+hide_grub = sys.argv[1] == "1"
+path = sys.argv[2] if len(sys.argv) > 2 else "/etc/default/grub"
+txt = open(path, "r", encoding="utf-8").read()
+
+needed = [
+    "quiet",
+    "splash",
+    "loglevel=3",
+    "systemd.show_status=auto",
+    "rd.udev.log_level=3",
+    "udev.log_level=3",
+    "vt.global_cursor_default=0",
+]
+
+def update_cmdline(match):
+    q = match.group(1)
+    tokens = match.group(2).split()
+    keys_present = {t.split("=", 1)[0] for t in tokens}
+    for item in needed:
+        k = item.split("=", 1)[0]
+        if k not in keys_present:
+            tokens.append(item)
+        else:
+            tokens = [item if t.split("=", 1)[0] == k else t for t in tokens]
+    return f"GRUB_CMDLINE_LINUX_DEFAULT={q}{' '.join(tokens)}{q}"
+
+cmdline_pat = re.compile(r'''^GRUB_CMDLINE_LINUX_DEFAULT=(["'])(.*?)\1''', re.M)
+if cmdline_pat.search(txt):
+    txt = cmdline_pat.sub(update_cmdline, txt, count=1)
+else:
+    txt += '\nGRUB_CMDLINE_LINUX_DEFAULT="' + " ".join(needed) + '"\n'
+
+# Remove deprecated GRUB 1.99 variable that triggers warnings in GRUB 2.12
+txt = re.sub(r'^GRUB_HIDDEN_TIMEOUT_QUIET=.*\n?', '', txt, flags=re.M)
+
+def set_kv(src, key, val):
+    active_pat = re.compile(rf'^[ \t]*{re.escape(key)}=.*$', re.M)
+    comment_pat = re.compile(rf'^[ \t]*#[ \t]*{re.escape(key)}=.*$', re.M)
+    line = f"{key}={val}"
+    if active_pat.search(src):
+        # Update first active occurrence and remove later duplicate active lines (last-wins in sh)
+        seen = [False]
+        def repl(_m):
+            if not seen[0]:
+                seen[0] = True
+                return line
+            return ""
+        out = active_pat.sub(repl, src)
+        return re.sub(r'\n{3,}', '\n\n', out)
+    if comment_pat.search(src):
+        return comment_pat.sub(line, src, count=1)
+    return src.rstrip("\n") + "\n" + line + "\n"
+
+# Preserve UEFI GOP framebuffer mode into Linux instead of resetting video mode
+txt = set_kv(txt, "GRUB_GFXPAYLOAD_LINUX", "keep")
+
+if hide_grub:
+    txt = set_kv(txt, "GRUB_TIMEOUT_STYLE", "hidden")
+    txt = set_kv(txt, "GRUB_TIMEOUT", "1")
+    # Skip GRUB's slow 1080p software gfxterm row-by-row framebuffer repaint
+    txt = set_kv(txt, "GRUB_TERMINAL_OUTPUT", "console")
+else:
+    txt = re.sub(r'''^GRUB_TERMINAL_OUTPUT=["']?console["']?[ \t]*\n?''', '', txt, flags=re.M)
+    if re.search(r'''^GRUB_TIMEOUT_STYLE=["']?hidden["']?[ \t]*$''', txt, re.M):
+        txt = set_kv(txt, "GRUB_TIMEOUT_STYLE", "menu")
+        if re.search(r'''^GRUB_TIMEOUT=["']?[01]["']?[ \t]*$''', txt, re.M):
+            txt = set_kv(txt, "GRUB_TIMEOUT", "3")
+
+with open(path, "w", encoding="utf-8") as f:
+    f.write(txt)
+GRUB_PY
+
+    # Silence Debian's "Loading Linux ..." / "Loading initial ramdisk ..." lines in /etc/grub.d/10_linux
+    # Backups live strictly under /var/backups/t480-bootsplash so update-grub never executes them!
+    if [ -f /etc/grub.d/10_linux ]; then
+        if [ "$HIDE_GRUB" = "1" ]; then
+            # Refresh .orig on first run OR if apt replaced 10_linux with a newer unpatched version
+            if [ ! -f "$BACKUP_DIR/10_linux.orig" ] || ! grep -q 't480-bootsplash' /etc/grub.d/10_linux; then
+                sudo install -m 0644 -o root -g root /etc/grub.d/10_linux "$BACKUP_DIR/10_linux.orig"
+            fi
+            grub10_run_bak="$BACKUP_DIR/10_linux.bak-${STAMP}"
+            sudo install -m 0644 -o root -g root /etc/grub.d/10_linux "$grub10_run_bak"
+            sudo /usr/bin/python3 - <<'GRUB10_PY'
+import re
+p = "/etc/grub.d/10_linux"
+lines = open(p, "r", encoding="utf-8").read().splitlines(keepends=True)
+out = []
+saw_loading_msg = 0
+for line in lines:
+    # Flip Debian/Ubuntu quiet_boot="0" if present
+    if re.match(r'^quiet_boot=["\']?0["\']?[ \t]*$', line):
+        out.append('quiet_boot="1" # t480-bootsplash\n')
+        continue
+    if ("Loading Linux" in line or "Loading initial ramdisk" in line) and "gettext" in line:
+        saw_loading_msg = 5
+        out.append(line)
+        continue
+    if saw_loading_msg > 0:
+        saw_loading_msg -= 1
+        m = re.match(r"^([ \t]*)(echo[ \t]+['\"]\$\(echo \"\$\{?message\}?\"[ \t]*\|[ \t]*grub_quote\)['\"].*\n?)$", line)
+        if m:
+            out.append(f"{m.group(1)}# t480-bootsplash: {m.group(2)}")
+            saw_loading_msg = 0
+            continue
+    out.append(line)
+with open(p, "w", encoding="utf-8") as f:
+    f.writelines(out)
+GRUB10_PY
+            sudo chmod 0755 /etc/grub.d/10_linux
+            if sh -n /etc/grub.d/10_linux 2>/dev/null; then
+                grub10_patched=1
+            else
+                echo "Warning: /etc/grub.d/10_linux syntax check failed; restoring original." >&2
+                sudo install -m 0755 -o root -g root "$grub10_run_bak" /etc/grub.d/10_linux
+            fi
+        elif [ -f "$BACKUP_DIR/10_linux.orig" ] && grep -q 't480-bootsplash' /etc/grub.d/10_linux; then
+            sudo install -m 0755 -o root -g root "$BACKUP_DIR/10_linux.orig" /etc/grub.d/10_linux
+        fi
+    fi
+
+    if ! sudo update-grub; then
+        echo "Error: update-grub failed — rolling back GRUB changes to keep system bootable." >&2
+        sudo cp "$grub_bak" /etc/default/grub
+        if [ "$grub10_patched" = "1" ] && [ -n "$grub10_run_bak" ] && [ -f "$grub10_run_bak" ]; then
+            sudo install -m 0755 -o root -g root "$grub10_run_bak" /etc/grub.d/10_linux
+        fi
+        sudo update-grub || true
+        exit 1
+    fi
+    if [ -n "$grub10_run_bak" ]; then
+        sudo rm -f "$grub10_run_bak"
+    fi
+fi
+
+# 4. Deadlock-free Plymouth -> greetd handoff
+# Clean up older buggy drop-in that set Conflicts=plymouth-quit.service (deadlocked plymouth-quit-wait!)
+if [ -f /etc/systemd/system/greetd.service.d/plymouth.conf ]; then
+    sudo rm -f /etc/systemd/system/greetd.service.d/plymouth.conf
+    sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/greetd.service.d 2>/dev/null || true
+fi
+
+# Ensure plymouth-quit-wait.service can NEVER hang with "no limit"
+sudo install -d -m 0755 /etc/systemd/system/plymouth-quit-wait.service.d
+sudo tee /etc/systemd/system/plymouth-quit-wait.service.d/timeout.conf >/dev/null <<'WAIT_EOF'
+[Service]
+TimeoutStartSec=10s
+WAIT_EOF
+sudo chmod 0644 /etc/systemd/system/plymouth-quit-wait.service.d/timeout.conf
+
+# Only use --retain-splash for graphical cage/gtkgreet (tuigreet needs plain text VT reset).
+# Overriding plymouth-quit.service itself avoids Conflicts= deadlocks with greetd.service!
+if [ -f /etc/greetd/config.toml ] && grep -qE 'cage|gtkgreet' /etc/greetd/config.toml; then
+    sudo install -d -m 0755 /etc/systemd/system/plymouth-quit.service.d
+    sudo tee /etc/systemd/system/plymouth-quit.service.d/retain-splash.conf >/dev/null <<'QUIT_EOF'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/plymouth quit --retain-splash
+TimeoutStartSec=5s
+QUIT_EOF
+    sudo chmod 0644 /etc/systemd/system/plymouth-quit.service.d/retain-splash.conf
+else
+    sudo rm -f /etc/systemd/system/plymouth-quit.service.d/retain-splash.conf
+    sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/plymouth-quit.service.d 2>/dev/null || true
+fi
+
+if systemctl is-enabled plymouth-quit.service 2>/dev/null | grep -q '^masked$'; then
+    echo "Warning: plymouth-quit.service is masked; unmasking so Plymouth exits cleanly at boot."
+    sudo systemctl unmask plymouth-quit.service || true
+fi
+sudo systemctl daemon-reload
+
+# 5. Quiet Hyprland wrapper (eliminates bash/Hyprland TTY log flash after logging in; keeps log file)
+sudo tee /usr/local/bin/start-hyprland-quiet >/dev/null <<'SHQ_EOF'
+#!/bin/sh
+clear 2>/dev/null || true
+log="/dev/null"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/hyprland-boot.log"
+fi
+exec start-hyprland >"$log" 2>&1
+SHQ_EOF
+sudo chmod 0755 /usr/local/bin/start-hyprland-quiet
+
+if [ -f /etc/greetd/environments ]; then
+    sudo cp /etc/greetd/environments "/etc/greetd/environments.bak-${STAMP}"
+    if ! grep -qx 'start-hyprland-quiet' /etc/greetd/environments; then
+        printf 'start-hyprland-quiet\n' | cat - /etc/greetd/environments | sudo tee /etc/greetd/environments.tmp >/dev/null
+        sudo mv /etc/greetd/environments.tmp /etc/greetd/environments
+        sudo chmod 0644 /etc/greetd/environments
+    fi
+fi
+
+echo "Silent boot & Plymouth splash (${STYLE}, bg=${RESOLVED_BG}, logo=${LOGO}, fade=${RESOLVED_FADE}, ShowDelay=0) installed."
+echo "plymouth-quit-wait.service timeout capped at 10s (no infinite boot hang)."
+echo "Hyprland startup logs will be saved to \$XDG_RUNTIME_DIR/hyprland-boot.log."
+if [ "$RESOLVED_FADE" = "bgrt" ]; then
+    echo "Tip: if GRUB briefly blanks before Plymouth, switch to clean black fade with:"
+    echo "  FADE=black ~/.local/bin/apply-bootsplash"
+elif [ "$RESOLVED_FADE" = "black" ]; then
+    echo "Tip: using clean black fade for GRUB (no double ThinkPad logo flash)."
+    echo "     For true zero-blink ThinkPad logo fade, run the separate setup-zeroblink-boot.sh (systemd-boot)."
+fi
+echo "Tip: tap Esc or Shift right after the Lenovo logo to open the GRUB menu (1s hidden window)."
+echo "To remove everything in one command: ~/.local/bin/apply-bootsplash --uninstall"

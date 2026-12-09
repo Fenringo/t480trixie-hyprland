@@ -1,0 +1,173 @@
+window#waybar,
+window#waybar * {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+  min-height: 0;
+  transition-property: none;
+  transition-duration: 0s;
+  animation-name: none;
+  animation-duration: 0s;
+}
+window#waybar {
+  background-color: rgba(30, 30, 46, 0.94);
+  color: #cdd6f4;
+}
+#workspaces, #window, #clock, #tray, #pulseaudio, #backlight,
+#network, #cpu, #memory, #battery {
+  background: transparent;
+  padding: 0 10px;
+  margin: 0;
+}
+#window {
+  color: #bac2de;
+  padding: 0 12px;
+}
+window#waybar.empty #window {
+  padding: 0;
+}
+#workspaces {
+  padding: 0;
+}
+#workspaces button {
+  color: #6c7086;
+  background: transparent;
+  background-image: none;
+  padding: 0 11px;
+  margin: 0;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+}
+#workspaces button:hover {
+  color: #6c7086;
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+/* Hide transient empty workspaces immediately (Waybar 0.12 emits create/activate/destroy separately) */
+#workspaces button.empty:not(.active):not(.urgent) {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  font-size: 0px;
+  color: transparent;
+  background: transparent;
+  opacity: 0;
+}
+#workspaces button.empty:not(.active):not(.urgent) box,
+#workspaces button.empty:not(.active):not(.urgent) label {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 0px;
+  color: transparent;
+  opacity: 0;
+}
+#workspaces button.active,
+#workspaces button.active:hover {
+  color: #cba6f7;
+  background: rgba(203, 166, 247, 0.16);
+  background-image: none;
+  padding: 0 11px;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: bold;
+  opacity: 1;
+  box-shadow: none;
+  text-shadow: none;
+}
+#workspaces button.active label {
+  font-size: 13px;
+  color: #cba6f7;
+  opacity: 1;
+}
+#workspaces button.urgent {
+  color: #f38ba8;
+  background: rgba(243, 139, 168, 0.18);
+  padding: 0 11px;
+  margin: 0;
+  border-radius: 0;
+  opacity: 1;
+}
+#workspaces button.urgent label {
+  font-size: 13px;
+  color: #f38ba8;
+  opacity: 1;
+}
+#clock { color: #89b4fa; font-weight: bold; }
+#pulseaudio { color: #f5c2e7; }
+#backlight { color: #f9e2af; }
+#network { color: #a6e3a1; }
+#cpu { color: #fab387; }
+#memory { color: #94e2d5; }
+#battery { color: #a6e3a1; }
+#battery.bat0 { padding-right: 4px; }
+#battery.bat1 { padding-left: 4px; padding-right: 8px; }
+#battery.warning { color: #f9e2af; }
+#battery.critical { color: #f38ba8; }
+#custom-tray-toggle {
+  color: #a6adc8;
+  background: transparent;
+  padding: 0 11px;
+  margin: 0;
+  border-radius: 0;
+  font-weight: bold;
+}
+#custom-tray-toggle:hover {
+  color: #cdd6f4;
+  background: rgba(205, 214, 244, 0.08);
+}
+#custom-tray-toggle.open {
+  color: #cba6f7;
+  background: rgba(203, 166, 247, 0.16);
+}
+tooltip,
+tooltip.background {
+  background: transparent;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 10px 0 0 0;
+  min-height: 0;
+}
+tooltip decoration {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  margin: 0;
+  padding: 0;
+}
+tooltip > box {
+  background-color: #181825;
+  background-image: none;
+  color: #cdd6f4;
+  border: 1px solid #313244;
+  border-radius: 6px;
+  box-shadow: none;
+  margin: 0;
+  padding: 2px 8px;
+  min-height: 0;
+}
+tooltip label {
+  color: #cdd6f4;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  background: transparent;
+  border: none;
+}

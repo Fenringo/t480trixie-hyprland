@@ -1,0 +1,34 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 32,
+  "spacing": 0,
+  "modules-left": ["hyprland/workspaces", "hyprland/window"],
+  "modules-center": ["clock"],
+  "modules-right": ["pulseaudio", "backlight", "network", "cpu", "memory", "battery#bat0", "battery#bat1", "custom/tray-toggle"],
+  "hyprland/workspaces": {
+    "format": "{id}",
+    "sort-by": "id",
+    "all-outputs": false,
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'"
+  },
+  "hyprland/window": { "max-length": 44 },
+  "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip-format": "{:%Y-%m-%d}" },
+  "pulseaudio": { "format": "VOL {volume}%", "format-muted": "MUTE", "on-click": "pavucontrol" },
+  "backlight": { "format": "LUX {percent}%" },
+  "network": { "format-wifi": "WIFI {signalStrength}%", "format-ethernet": "ETH", "format-disconnected": "OFFLINE", "tooltip-format": "{essid} {ipaddr}", "on-click": "nm-connection-editor" },
+  "cpu": { "format": "CPU {usage}%", "on-click": "kitty btop" },
+  "memory": { "format": "RAM {percentage}%" },
+  "battery#bat0": { "bat": "BAT0", "format": "B0 {capacity}%", "states": { "warning": 30, "critical": 15 } },
+  "battery#bat1": { "bat": "BAT1", "format": "B1 {capacity}%", "states": { "warning": 30, "critical": 15 } },
+  "custom/tray-toggle": {
+    "exec": "$HOME/.local/bin/tray-drawer-toggle status",
+    "return-type": "json",
+    "tooltip": false,
+    "signal": 9,
+    "exec-on-event": false,
+    "on-click": "$HOME/.local/bin/tray-drawer-toggle toggle",
+    "on-click-right": "$HOME/.local/bin/tray-drawer-toggle close"
+  }
+}

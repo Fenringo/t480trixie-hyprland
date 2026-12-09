@@ -1,0 +1,7 @@
+#!/bin/sh
+# Silence cage / wlroots / GTK stderr so warnings never flash on VT1 between login and Hyprland
+log="/dev/null"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/cage-greeter.log"
+fi
+exec cage -s -d -- /etc/greetd/launch-greeter >"$log" 2>&1

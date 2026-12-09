@@ -1,0 +1,33 @@
+{
+  "name": "tray-popup",
+  "layer": "overlay",
+  "position": "top",
+  "exclusive": false,
+  "passthrough": false,
+  "start_hidden": true,
+  "height": 40,
+  "margin-top": 4,
+  "margin-right": 6,
+  "spacing": 0,
+  "modules-left": ["custom/tray-dismiss"],
+  "modules-center": [],
+  "modules-right": ["custom/tray-empty", "tray"],
+  "custom/tray-dismiss": {
+    "format": " ",
+    "expand": true,
+    "tooltip": false,
+    "on-click": "$HOME/.local/bin/tray-drawer-toggle close",
+    "on-click-right": "$HOME/.local/bin/tray-drawer-toggle close",
+    "on-click-middle": "$HOME/.local/bin/tray-drawer-toggle close"
+  },
+  "custom/tray-empty": {
+    "exec": "$HOME/.local/bin/tray-drawer-toggle empty",
+    "return-type": "json",
+    "signal": 9,
+    "tooltip": false
+  },
+  "tray": {
+    "icon-size": 16,
+    "spacing": 8
+  }
+}

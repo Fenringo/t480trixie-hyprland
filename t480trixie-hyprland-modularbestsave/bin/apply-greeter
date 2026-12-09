@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+C="$HOME/.config/greetd"
+echo "Installing/updating Catppuccin Mocha boot login screen (cage + gtkgreet)..."
+pkgs=()
+command -v greetd >/dev/null 2>&1 || pkgs+=(greetd)
+command -v gtkgreet >/dev/null 2>&1 || pkgs+=(gtkgreet)
+command -v cage >/dev/null 2>&1 || pkgs+=(cage)
+if command -v fc-list >/dev/null 2>&1 && ! fc-list | grep -qi "JetBrains Mono"; then
+    pkgs+=(fonts-jetbrains-mono)
+fi
+if [ "${#pkgs[@]}" -gt 0 ]; then
+    sudo apt-get update -qq
+    sudo apt-get install -y "${pkgs[@]}"
+fi
+sudo install -d -m 0755 /etc/greetd /etc/greetd/gtk-3.0
+if [ -f /etc/greetd/config.toml ]; then
+    sudo cp /etc/greetd/config.toml "/etc/greetd/config.toml.bak-$(date +%s)"
+fi
+sudo install -m 0644 "$C/gtkgreet.css" /etc/greetd/gtkgreet.css
+sudo install -m 0644 "$C/environments" /etc/greetd/environments
+if [ -x /usr/local/bin/start-hyprland-quiet ]; then
+    { echo "start-hyprland-quiet"; cat "$C/environments"; } | sudo tee /etc/greetd/environments >/dev/null
+    sudo chmod 0644 /etc/greetd/environments
+fi
+sudo install -m 0755 "$C/launch-greeter" /etc/greetd/launch-greeter
+sudo install -m 0755 "$C/launch-cage" /etc/greetd/launch-cage
+sudo tee /etc/greetd/gtk-3.0/settings.ini >/dev/null <<'GTKINI_EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-theme-name=Adwaita-dark
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=JetBrains Mono 11
+gtk-cursor-theme-name=Adwaita
+gtk-cursor-theme-size=24
+gtk-decoration-layout=
+GTKINI_EOF
+sudo chmod 0644 /etc/greetd/gtk-3.0/settings.ini
+sudo rm -f /etc/greetd/wall.png /etc/greetd/wall.jpg /etc/greetd/wall.jpeg
+wall_installed=""
+for ext in png jpg jpeg; do
+    if [ -f "$HOME/Pictures/wall.${ext}" ]; then
+        sudo install -m 0644 "$HOME/Pictures/wall.${ext}" "/etc/greetd/wall.${ext}"
+        wall_installed="/etc/greetd/wall.${ext}"
+        break
+    fi
+done
+if [ -n "$wall_installed" ]; then
+    sudo sed -i "s|file:///etc/greetd/wall\\.png|file://${wall_installed}|g" /etc/greetd/gtkgreet.css
+else
+    sudo sed -i 's|, url("file:///etc/greetd/wall\.png")||g' /etc/greetd/gtkgreet.css
+    sudo sed -i 's|background-size: 100% 100%, cover;|background-size: 100% 100%;|g' /etc/greetd/gtkgreet.css
+    sudo sed -i 's|background-position: center, center;|background-position: center;|g' /etc/greetd/gtkgreet.css
+    sudo sed -i 's|background-repeat: no-repeat, no-repeat;|background-repeat: no-repeat;|g' /etc/greetd/gtkgreet.css
+fi
+GREETD_USER="_greetd"
+if [ -f /etc/greetd/config.toml ]; then
+    detected=$(grep -m1 -E '^\s*user\s*=\s*"[^"]+"' /etc/greetd/config.toml | sed -E 's/.*=\s*"([^"]+)".*/\1/' || true)
+    if [ -n "$detected" ] && id "$detected" >/dev/null 2>&1; then
+        GREETD_USER="$detected"
+    fi
+fi
+if ! id "$GREETD_USER" >/dev/null 2>&1 && id greeter >/dev/null 2>&1; then
+    GREETD_USER="greeter"
+fi
+sudo tee /etc/greetd/config.toml >/dev/null <<EOF
+[terminal]
+vt = 1
+
+[default_session]
+command = "/etc/greetd/launch-cage"
+user = "${GREETD_USER}"
+EOF
+sudo chmod 0644 /etc/greetd/config.toml
+if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk' 2>/dev/null; then
+    /usr/bin/python3 - <<'PY_EOF' || echo "Warning: GTK3 reported a CSS parsing issue above."
+import gi, sys
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+errors = []
+p = Gtk.CssProvider()
+p.connect("parsing-error", lambda _p, sec, err: errors.append(f"line {sec.get_start_line()+1}: {err.message}"))
+try:
+    p.load_from_path("/etc/greetd/gtkgreet.css")
+except Exception as exc:
+    errors.append(str(exc))
+if errors:
+    for e in errors:
+        print("GTK3 CSS error:", e, file=sys.stderr)
+    sys.exit(1)
+print("GTK3 CSS syntax verified OK.")
+PY_EOF
+fi
+if [ -f /etc/systemd/system/greetd.service.d/plymouth.conf ] && grep -q 'Conflicts=plymouth-quit.service' /etc/systemd/system/greetd.service.d/plymouth.conf; then
+    sudo rm -f /etc/systemd/system/greetd.service.d/plymouth.conf
+    sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/greetd.service.d 2>/dev/null || true
+    sudo systemctl daemon-reload
+fi
+sudo systemctl enable greetd
+echo "Catppuccin Mocha boot login screen installed to /etc/greetd (wallpaper: ${wall_installed:-solid #1e1e2e})."
+echo "Test inside Hyprland without rebooting:"
+echo "  XDG_CONFIG_HOME=/etc/greetd GTK_THEME=Adwaita:dark gtkgreet -s /etc/greetd/gtkgreet.css"
