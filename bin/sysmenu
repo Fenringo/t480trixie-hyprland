@@ -1,0 +1,499 @@
+#!/usr/bin/env bash
+# Unified controller and watchdog for the system menus layer (sysmenu-daemon + mako + Waybar tray popup).
+# Completely isolated from Hyprland app windows: restarting never disturbs open apps.
+#
+# Usage:
+#   sysmenu open <power|launcher|clipboard|keybinds|screenshot|tray> [toggle|show|hide]
+#   sysmenu send <raw fifo command>
+#   sysmenu close
+#   sysmenu reload-apps
+#   sysmenu style [glass|original]
+#   sysmenu start
+#   sysmenu stop
+#   sysmenu restart [--notify]
+#   sysmenu restart-ui [--notify]
+#   sysmenu status
+#   sysmenu logs [lines]
+#   sysmenu watchdog
+set -euo pipefail
+
+BIN_DIR="$HOME/.local/bin"
+DAEMON="$BIN_DIR/sysmenu-daemon"
+UNIT="sysmenu.service"
+UNIT_FILE="$HOME/.config/systemd/user/$UNIT"
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp/sysmenu-$(id -u)}"
+mkdir -p "$RUNTIME" && chmod 700 "$RUNTIME" 2>/dev/null || true
+
+FIFO="$RUNTIME/sysmenu.fifo"
+LOCK="$RUNTIME/sysmenu-daemon.lock"
+PONG="$RUNTIME/sysmenu.pong"
+SESSION_FILE="$RUNTIME/sysmenu.session"
+LOG="$RUNTIME/sysmenu-daemon.log"
+WATCH_LOCK="$RUNTIME/sysmenu-watchdog.lock"
+START_LOCK="$RUNTIME/sysmenu-start.lock"
+TRAY_STATE="$RUNTIME/waybar-tray-open"
+TRAY_CFG="$HOME/.config/waybar/tray-popup.jsonc"
+TRAY_CSS="$HOME/.config/waybar/tray-popup.css"
+STYLE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/sysmenu/style"
+HYPR_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua"
+ME="$(id -un)"
+
+current_menu_style() {
+    local raw=""
+    [ -r "$STYLE_FILE" ] && raw="$(tr -d '[:space:]' < "$STYLE_FILE" 2>/dev/null || true)"
+    case "${raw,,}" in
+        original|solid|bordered) printf 'original' ;;
+        *) printf 'glass' ;;
+    esac
+}
+
+set_menu_style() {
+    local req="${1:-}" target
+    case "${req,,}" in
+        glass|frosted|blur) target="glass" ;;
+        original|solid|bordered) target="original" ;;
+        *)
+            echo "Usage: sysmenu style [glass|original]" >&2
+            return 1
+            ;;
+    esac
+    mkdir -p "$(dirname "$STYLE_FILE")"
+    printf '%s\n' "$target" > "$STYLE_FILE"
+    if [ -f "$HYPR_CFG" ]; then
+        if [ "$target" = "original" ]; then
+            sed -i -E '/namespace = "sysmenu-(power|launcher|clipboard|keybinds|screenshot|alttab)"/ s/, blur = true, ignore_alpha = [0-9.]+//g' "$HYPR_CFG"
+        else
+            sed -i -E '/namespace = "sysmenu-(power|launcher|clipboard|keybinds|screenshot|alttab)"/ s/, blur = true, ignore_alpha = [0-9.]+//g' "$HYPR_CFG"
+            sed -i -E 's/(match = \{ namespace = "sysmenu-(power|launcher|clipboard|keybinds|screenshot|alttab)" \}, no_anim = true) \}/\1, blur = true, ignore_alpha = 0.45 }/' "$HYPR_CFG"
+        fi
+        if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+            hyprctl reload >/dev/null 2>&1 || true
+        fi
+    fi
+    if daemon_alive; then
+        send_fifo "reload-style $target" || true
+    fi
+    printf 'sysmenu: menu style set to %s\n' "$target"
+}
+
+session_matches() {
+    [ -r "$SESSION_FILE" ] || return 1
+    local sess_wl sess_sig
+    {
+        IFS= read -r sess_wl || true
+        IFS= read -r sess_sig || true
+    } < "$SESSION_FILE"
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "$sess_wl" != "$WAYLAND_DISPLAY" ]; then
+        return 1
+    fi
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ "$sess_sig" != "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
+        return 1
+    fi
+    return 0
+}
+
+daemon_alive() {
+    [ -p "$FIFO" ] && [ -e "$LOCK" ] && ! ( exec 8<"$LOCK" && flock -n 8 ) 2>/dev/null || return 1
+    if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        session_matches || return 1
+    fi
+    return 0
+}
+
+has_systemd_unit() {
+    [ -f "$UNIT_FILE" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
+sync_systemd_env() {
+    local vars=(WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP DISPLAY XDG_CONFIG_HOME XDG_DATA_DIRS PATH)
+    local present=() v
+    for v in "${vars[@]}"; do
+        [ -n "${!v:-}" ] && present+=("$v")
+    done
+    if [ "${#present[@]}" -gt 0 ]; then
+        systemctl --user import-environment "${present[@]}" 2>/dev/null || true
+    fi
+}
+
+start_daemon_only() {
+    daemon_alive && return 0
+    (
+        exec 7>"$START_LOCK"
+        flock 7
+        daemon_alive && return 0
+        # Clean up any stale daemon/watchdog/unit from an earlier Wayland session before starting
+        if pgrep -u "$ME" -f '[l]ocal/bin/sysmenu-daemon' >/dev/null 2>&1 \
+            || pgrep -u "$ME" -f '[l]ocal/bin/sysmenu watchdog' >/dev/null 2>&1; then
+            stop_daemon
+        fi
+        rm -f "$FIFO" "$PONG" "$SESSION_FILE"
+        if has_systemd_unit; then
+            sync_systemd_env
+            systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+            if systemctl --user restart "$UNIT" 2>/dev/null; then
+                if wait_for_fifo 120; then
+                    return 0
+                fi
+            fi
+            systemctl --user stop "$UNIT" 2>/dev/null || true
+        fi
+        if [ ! -e "$WATCH_LOCK" ] || ( exec 9<"$WATCH_LOCK" && flock -n 9 ) 2>/dev/null; then
+            nohup setsid "$BIN_DIR/sysmenu" watchdog </dev/null >>"$LOG" 2>&1 &
+        fi
+        wait_for_fifo 120 || true
+    )
+}
+
+wait_for_fifo() {
+    local tries="${1:-80}"
+    for _ in $(seq 1 "$tries"); do
+        daemon_alive && return 0
+        sleep 0.025
+    done
+    return 1
+}
+
+send_fifo() {
+    local payload="$1"
+    if daemon_alive; then
+        timeout 0.5 sh -c 'printf "%s\n" "$1" > "$2"' _ "$payload" "$FIFO" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+send_fifo_ensure() {
+    local payload="$1"
+    send_fifo "$payload" && return 0
+    start_daemon_only
+    wait_for_fifo 40 && send_fifo "$payload" && return 0
+    return 1
+}
+
+stop_daemon() {
+    if has_systemd_unit; then
+        systemctl --user stop "$UNIT" 2>/dev/null || true
+    fi
+    pkill -u "$ME" -f '[l]ocal/bin/sysmenu watchdog' 2>/dev/null || true
+    pkill -u "$ME" -f '[l]ocal/bin/sysmenu-daemon' 2>/dev/null || true
+
+    for _ in $(seq 1 30); do
+        if ! pgrep -u "$ME" -f '[l]ocal/bin/sysmenu-daemon' >/dev/null 2>&1 \
+            && ! pgrep -u "$ME" -f '[l]ocal/bin/sysmenu watchdog' >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.05
+    done
+    rm -f "$FIFO" "$PONG" "$SESSION_FILE"
+}
+
+ensure_mako() {
+    command -v mako >/dev/null 2>&1 || return 0
+    if ! pgrep -u "$ME" -x mako >/dev/null 2>&1; then
+        nohup setsid mako >/dev/null 2>&1 </dev/null &
+    fi
+}
+
+restart_mako() {
+    command -v mako >/dev/null 2>&1 || return 0
+    pkill -u "$ME" -x mako 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        pgrep -u "$ME" -x mako >/dev/null 2>&1 || break
+        sleep 0.05
+    done
+    nohup setsid mako >/dev/null 2>&1 </dev/null &
+}
+
+sig_caught() {
+    local pid="$1" sig="$2" mask=""
+    [ -r "/proc/$pid/status" ] || return 1
+    mask="$(awk '/^SigCgt:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null || true)"
+    [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || return 1
+    (( sig >= 1 && sig <= 62 )) || return 1
+    (( (0x$mask & (1 << (sig - 1))) != 0 ))
+}
+
+signal_waybar_rtmin9() {
+    local rtmin rtmin9 pid
+    rtmin="$(kill -l RTMIN 2>/dev/null || echo 34)"
+    rtmin9=$((rtmin + 9))
+    for pid in $(pgrep -u "$ME" -x waybar 2>/dev/null || true); do
+        sig_caught "$pid" "$rtmin9" && kill -s "RTMIN+9" "$pid" 2>/dev/null || true
+    done
+}
+
+tray_popup_pids() {
+    local pid
+    for pid in $(pgrep -u "$ME" -x waybar 2>/dev/null || true); do
+        if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'tray-popup\.jsonc'; then
+            printf '%s\n' "$pid"
+        fi
+    done
+}
+
+ensure_tray_popup() {
+    command -v waybar >/dev/null 2>&1 || return 0
+    [ -f "$TRAY_CFG" ] && [ -f "$TRAY_CSS" ] || return 0
+    if [ -z "$(tray_popup_pids)" ]; then
+        printf '0\n' > "$TRAY_STATE"
+        nohup setsid waybar -c "$TRAY_CFG" -s "$TRAY_CSS" >/dev/null 2>&1 </dev/null &
+    fi
+}
+
+restart_tray_popup() {
+    command -v waybar >/dev/null 2>&1 || return 0
+    [ -f "$TRAY_CFG" ] && [ -f "$TRAY_CSS" ] || return 0
+    printf '0\n' > "$TRAY_STATE"
+    local old_pids pid rtmin rtmin9
+    old_pids="$(tray_popup_pids)"
+    if [ -n "$old_pids" ]; then
+        for pid in $old_pids; do kill -TERM "$pid" 2>/dev/null || true; done
+        for _ in $(seq 1 20); do
+            [ -n "$(tray_popup_pids)" ] || break
+            sleep 0.05
+        done
+        old_pids="$(tray_popup_pids)"
+        if [ -n "$old_pids" ]; then
+            for pid in $old_pids; do kill -KILL "$pid" 2>/dev/null || true; done
+            sleep 0.05
+        fi
+    fi
+    nohup setsid waybar -c "$TRAY_CFG" -s "$TRAY_CSS" >/dev/null 2>&1 </dev/null &
+    pid="$!"
+    rtmin="$(kill -l RTMIN 2>/dev/null || echo 34)"
+    rtmin9=$((rtmin + 9))
+    for _ in $(seq 1 40); do
+        kill -0 "$pid" 2>/dev/null || break
+        sig_caught "$pid" "$rtmin9" && break
+        sleep 0.025
+    done
+    signal_waybar_rtmin9
+}
+
+reset_submap() {
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+        hyprctl dispatch 'hl.dsp.submap("reset")' >/dev/null 2>&1 || true
+    fi
+}
+
+notify_msg() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a "sysmenu" -t 2200 "$@" 2>/dev/null || true
+}
+
+proc_info() {
+    local pid="$1"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        local rss_kb etime rss_mb
+        rss_kb="$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || echo 0)"
+        etime="$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' || echo '?')"
+        rss_mb="$(awk -v k="${rss_kb:-0}" 'BEGIN { printf "%.1f MB", k / 1024 }')"
+        printf 'running (pid %s, up %s, %s)' "$pid" "$etime" "$rss_mb"
+    else
+        printf 'stopped'
+    fi
+}
+
+run_watchdog() {
+    exec 9>"$WATCH_LOCK"
+    flock -n 9 || exit 0
+    printf '%s\n' "$$" >&9
+
+    local child="" stop_req=0
+    trap 'stop_req=1; [ -n "$child" ] && kill "$child" 2>/dev/null || true; exit 0' TERM INT
+
+    local crashes=()
+    while [ "$stop_req" -eq 0 ]; do
+        if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+            exit 0
+        fi
+        "$DAEMON" >>"$LOG" 2>&1 &
+        child=$!
+        set +e
+        wait "$child"
+        rc=$?
+        set -e
+        child=""
+        if [ "$stop_req" -eq 1 ] || [ "$rc" -eq 0 ]; then
+            exit 0
+        fi
+        now="$(date +%s)"
+        local kept=()
+        for ts in ${crashes[@]+"${crashes[@]}"}; do
+            [ -n "$ts" ] && [ $((now - ts)) -le 30 ] && kept+=("$ts")
+        done
+        kept+=("$now")
+        crashes=(${kept[@]+"${kept[@]}"})
+        if [ "${#crashes[@]}" -ge 5 ]; then
+            printf 'sysmenu watchdog: burst limit reached (5 crashes in 30s), stopping.\n' >>"$LOG"
+            exit 1
+        fi
+        printf 'sysmenu watchdog: daemon exited (%s), restarting in 0.4s...\n' "$rc" >>"$LOG"
+        sleep 0.4
+    done
+}
+
+show_status() {
+    local dpid mpid tpid supervisor ping_state
+    dpid="$(pgrep -u "$ME" -fn '[l]ocal/bin/sysmenu-daemon' 2>/dev/null || true)"
+    mpid="$(pgrep -u "$ME" -xn mako 2>/dev/null || true)"
+    tpid="$(tray_popup_pids | head -n1)"
+
+    if has_systemd_unit && systemctl --user is-active --quiet "$UNIT" 2>/dev/null; then
+        supervisor="systemd --user ($UNIT)"
+    elif pgrep -u "$ME" -f '[l]ocal/bin/sysmenu watchdog' >/dev/null 2>&1; then
+        supervisor="shell watchdog"
+    else
+        supervisor="direct"
+    fi
+
+    ping_state="stopped"
+    if daemon_alive; then
+        local tok="p$$_$(date +%s)"
+        rm -f "$PONG"
+        ping_state="unresponsive"
+        if send_fifo "ping $tok"; then
+            for _ in $(seq 1 20); do
+                if [ -f "$PONG" ] && grep -q "^$tok " "$PONG" 2>/dev/null; then
+                    ping_state="responsive"
+                    break
+                fi
+                sleep 0.025
+            done
+        fi
+    fi
+
+    printf 'sysmenu-daemon : %s\n' "$(proc_info "$dpid")"
+    printf '  menu style   : %s\n' "$(current_menu_style)"
+    printf '  supervisor   : %s\n' "$supervisor"
+    printf '  fifo health  : %s\n' "$ping_state"
+    printf 'mako (notifs)  : %s\n' "$(proc_info "$mpid")"
+    printf 'waybar tray    : %s\n' "$(proc_info "$tpid")"
+    if [ "$ping_state" != "responsive" ]; then
+        printf 'hint           : run "sysmenu restart" (or press Super + Ctrl + Shift + M)\n'
+    fi
+}
+
+cmd="${1:-status}"
+shift || true
+
+case "$cmd" in
+    open|toggle|show|hide)
+        panel="${1:-}"
+        [ -n "$panel" ] || { echo "Usage: sysmenu open <power|launcher|clipboard|keybinds|screenshot|tray> [toggle|show|hide]" >&2; exit 1; }
+        action="toggle"
+        [ "$cmd" = "open" ] && action="${2:-toggle}" || action="$cmd"
+        case "$panel" in
+            tray)         exec "$BIN_DIR/tray-drawer-toggle" "$action" ;;
+            power)        exec "$BIN_DIR/power-menu" "$action" ;;
+            clipboard|clip|cliphist)
+                exec "$BIN_DIR/clipboard" "$action"
+                ;;
+            keybinds)     exec "$BIN_DIR/keybinds" ;;
+            screenshot)   exec "$BIN_DIR/screenshot" menu ;;
+            launcher|apps)
+                send_fifo_ensure "launcher $action" && exit 0
+                echo "sysmenu: launcher unavailable (run: sysmenu restart)" >&2
+                exit 1
+                ;;
+            *)
+                echo "Unknown panel: $panel (expected: power, launcher, clipboard, keybinds, screenshot, tray)" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    send)
+        [ "$#" -ge 1 ] || { echo "Usage: sysmenu send <command...>" >&2; exit 1; }
+        send_fifo_ensure "$*"
+        ;;
+    close|close-all)
+        send_fifo "close-all" || true
+        [ -x "$BIN_DIR/tray-drawer-toggle" ] && "$BIN_DIR/tray-drawer-toggle" close-quiet >/dev/null 2>&1 || true
+        reset_submap
+        ;;
+    reload-apps)
+        if send_fifo_ensure "reload-apps"; then
+            echo "sysmenu: app list refresh scheduled."
+        else
+            echo "sysmenu: daemon is not running." >&2
+            exit 1
+        fi
+        ;;
+    style)
+        if [ "$#" -eq 0 ]; then
+            printf '%s\n' "$(current_menu_style)"
+        else
+            set_menu_style "$1"
+        fi
+        ;;
+    start)
+        start_daemon_only
+        ensure_mako
+        ensure_tray_popup
+        wait_for_fifo 40 || true
+        ;;
+    stop)
+        reset_submap
+        stop_daemon
+        echo "sysmenu: stopped (open Hyprland windows untouched)."
+        ;;
+    restart-ui)
+        want_notify=0
+        [ "${1:-}" = "--notify" ] && want_notify=1
+        reset_submap
+        stop_daemon
+        start_daemon_only
+        if wait_for_fifo 100; then
+            echo "sysmenu: UI daemon restarted."
+            [ "$want_notify" -eq 1 ] && notify_msg "System menus reset" "sysmenu-daemon restarted cleanly"
+        else
+            echo "sysmenu: daemon failed to start. Run 'sysmenu logs'." >&2
+            [ "$want_notify" -eq 1 ] && notify_msg -u critical "System menus reset failed" "Run 'sysmenu logs' in a terminal"
+            exit 1
+        fi
+        ;;
+    restart)
+        want_notify=0
+        [ "${1:-}" = "--notify" ] && want_notify=1
+        reset_submap
+        stop_daemon
+        restart_mako
+        restart_tray_popup
+        start_daemon_only
+        if wait_for_fifo 100; then
+            echo "sysmenu: restarted cleanly (open Hyprland windows untouched)."
+            show_status
+            if [ "$want_notify" -eq 1 ]; then
+                sleep 0.15
+                notify_msg "System menus reset" "Daemon, notifications, and tray restarted cleanly"
+            fi
+        else
+            echo "sysmenu: daemon failed to start. Check logs with 'sysmenu logs'." >&2
+            [ "$want_notify" -eq 1 ] && notify_msg -u critical "System menus reset failed" "Run 'sysmenu logs' in a terminal"
+            exit 1
+        fi
+        ;;
+    status)
+        show_status
+        ;;
+    logs)
+        lines="${1:-60}"
+        if has_systemd_unit && command -v journalctl >/dev/null 2>&1; then
+            echo "=== journalctl --user -u $UNIT ==="
+            journalctl --user -u "$UNIT" -n "$lines" --no-pager 2>/dev/null || true
+        fi
+        if [ -f "$LOG" ]; then
+            echo "=== $LOG ==="
+            tail -n "$lines" "$LOG"
+        fi
+        ;;
+    watchdog)
+        run_watchdog
+        ;;
+    -h|--help|help)
+        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        echo "Unknown command: $cmd (try: sysmenu --help)" >&2
+        exit 1
+        ;;
+esac

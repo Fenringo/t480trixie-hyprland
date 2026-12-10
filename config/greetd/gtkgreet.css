@@ -1,0 +1,276 @@
+/* Catppuccin Mocha — Mocha Card fallback theme for gtkgreet 0.8 (GTK 3.24 on 1920x1080) */
+window,
+window.background {
+    background-color: #1e1e2e;
+    background-image: linear-gradient(180deg, rgba(30, 30, 46, 0.36), rgba(17, 17, 27, 0.56)), url("file:///etc/greetd/wall.png");
+    background-size: 100% 100%, cover;
+    background-position: center, center;
+    background-repeat: no-repeat, no-repeat;
+    color: #cdd6f4;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+}
+
+/* Strip stock Adwaita gradients, shadows, and dashed focus rings */
+entry,
+button,
+combobox,
+combobox button,
+menu,
+menuitem {
+    background-image: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    outline-style: none;
+}
+
+/* Collapse GTK3 client-side titlebar/headerbar ("gtkgreet"/"greetd") at top of screen */
+headerbar,
+.titlebar,
+.default-decoration {
+    min-height: 0px;
+    padding: 0px;
+    margin: 0px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: transparent;
+    opacity: 0;
+}
+
+headerbar button.titlebutton,
+.titlebar button.titlebutton,
+.default-decoration .titlebutton {
+    min-height: 0px;
+    min-width: 0px;
+    padding: 0px;
+    margin: 0px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    opacity: 0;
+}
+
+/* Centered bold clock above card (scaled for 1920x1080 @ 1.0x cage) */
+#clock,
+label#clock {
+    color: #cdd6f4;
+    font-size: 68px;
+    font-weight: 700;
+    margin: 140px auto 26px auto;
+    padding: 0;
+    text-shadow: 0 6px 26px rgba(17, 17, 27, 0.78);
+}
+
+/* Borderless translucent login card proportioned cleanly for 1080p */
+box#body {
+    background-color: rgba(24, 24, 37, 0.56);
+    background-image: none;
+    color: #cdd6f4;
+    border: none;
+    border-radius: 16px;
+    padding: 36px 40px;
+    margin: 0 auto;
+    min-width: 520px;
+    box-shadow: 0 20px 56px rgba(17, 17, 27, 0.42);
+}
+
+box#body grid > label {
+    color: #bac2de;
+    font-size: 15px;
+    font-weight: 500;
+    margin: 0 18px 0 0;
+}
+
+box#body button label,
+box#body combobox label,
+menu menuitem label {
+    margin: 0;
+    padding: 0;
+}
+
+#error,
+label.error {
+    color: #f38ba8;
+    font-size: 13.5px;
+    font-weight: 500;
+    margin: 8px 0 0 0;
+}
+
+/* Text / password input fields */
+entry {
+    background-color: #313244;
+    color: #cdd6f4;
+    border: 2px solid #45475a;
+    border-radius: 12px;
+    padding: 10px 14px;
+    margin: 6px 0;
+    min-height: 24px;
+    min-width: 320px;
+    font-size: 15px;
+    caret-color: #cba6f7;
+    box-shadow: none;
+    transition: all 150ms ease;
+}
+
+entry:focus {
+    background-color: #313244;
+    border-color: #cba6f7;
+    box-shadow: 0 0 0 2px rgba(203, 166, 247, 0.24);
+}
+
+entry selection {
+    background-color: #cba6f7;
+    color: #11111b;
+}
+
+/* Secondary ghost button (Cancel) */
+box#body button {
+    background-color: transparent;
+    color: #a6adc8;
+    border: 2px solid #45475a;
+    border-radius: 12px;
+    padding: 9px 22px;
+    margin: 12px 0 0 10px;
+    min-height: 24px;
+    font-size: 15px;
+    font-weight: 600;
+    box-shadow: none;
+    transition: all 150ms ease;
+}
+
+box#body button:hover {
+    background-color: #313244;
+    border-color: #6c7086;
+    color: #cdd6f4;
+}
+
+box#body button:active {
+    background-color: #45475a;
+    color: #cdd6f4;
+}
+
+box#body button:disabled {
+    opacity: 0.45;
+}
+
+/* Primary accent button (Log in) */
+box#body button.suggested-action {
+    background-color: #cba6f7;
+    color: #1e1e2e;
+    border: 2px solid #cba6f7;
+    font-weight: 700;
+}
+
+box#body button.suggested-action label {
+    color: #1e1e2e;
+    font-weight: 700;
+}
+
+box#body button.suggested-action:hover {
+    background-color: #f5c2e7;
+    border-color: #f5c2e7;
+    color: #1e1e2e;
+}
+
+box#body button.suggested-action:hover label {
+    color: #1e1e2e;
+}
+
+box#body button.suggested-action:active {
+    background-color: #89b4fa;
+    border-color: #89b4fa;
+    color: #1e1e2e;
+}
+
+/* Session/Command combobox */
+box#body combobox,
+box#body #command-selector {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+    margin: 6px 0;
+    box-shadow: none;
+}
+
+box#body combobox box.linked {
+    background-color: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+}
+
+box#body combobox button.combo {
+    background-color: #313244;
+    color: #89b4fa;
+    border: 2px solid #45475a;
+    border-radius: 12px;
+    padding: 9px 14px;
+    margin: 0;
+    min-height: 24px;
+    font-size: 15px;
+    font-weight: 500;
+    box-shadow: none;
+    transition: all 150ms ease;
+}
+
+box#body combobox entry.combo {
+    color: #89b4fa;
+    font-weight: 500;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+    border-right-width: 0;
+    margin: 0;
+    min-width: 280px;
+}
+
+box#body combobox entry.combo + button.combo {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-left-width: 1px;
+    padding: 9px 12px;
+    min-width: 20px;
+}
+
+box#body combobox entry.combo:focus {
+    border-color: #cba6f7;
+}
+
+box#body combobox entry.combo:focus + button.combo,
+box#body combobox button.combo:hover,
+box#body combobox button.combo:checked {
+    background-color: #45475a;
+    border-color: #cba6f7;
+    color: #cdd6f4;
+}
+
+box#body combobox arrow {
+    color: #cba6f7;
+    min-width: 16px;
+    min-height: 16px;
+}
+
+/* Dropdown session popup menu */
+menu,
+.context-menu {
+    background-color: #1e1e2e;
+    border: 2px solid #cba6f7;
+    border-radius: 12px;
+    padding: 6px;
+    box-shadow: 0 16px 40px rgba(17, 17, 27, 0.8);
+}
+
+menuitem {
+    color: #cdd6f4;
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-size: 14px;
+    margin: 0;
+}
+
+menuitem:hover {
+    background-color: #45475a;
+    color: #cba6f7;
+    font-weight: 600;
+}

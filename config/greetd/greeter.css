@@ -1,0 +1,245 @@
+/* Catppuccin Mocha — Borderless Frosted Glass theme for t480-greeter (GTK 4.x inside cage on 1920x1080) */
+
+window.greeter-win,
+window.greeter-win.background {
+    background-color: #1e1e2e;
+    background-image: linear-gradient(180deg, #1e1e2e, #11111b);
+    color: #cdd6f4;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+}
+
+.greeter-backdrop {
+    background-color: #1e1e2e;
+    background-image: linear-gradient(180deg, #1e1e2e, #11111b);
+}
+
+.greeter-scrim {
+    background-color: transparent;
+    background-image: linear-gradient(180deg, rgba(30, 30, 46, 0.36), rgba(17, 17, 27, 0.56));
+}
+
+/* Strip stock Adwaita gradients, inner outlines, and shadows */
+entry.greeter-entry,
+passwordentry.greeter-entry,
+dropdown.greeter-session > button,
+button.greeter-cancel,
+button.greeter-login {
+    background-image: none;
+    text-shadow: none;
+    box-shadow: none;
+    outline-style: none;
+    outline-width: 0;
+}
+
+/* Centered bold clock directly above login card */
+label.greeter-clock {
+    color: #cdd6f4;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 68px;
+    font-weight: 700;
+    letter-spacing: -1px;
+    margin: 0 0 26px 0;
+    padding: 0;
+    text-shadow: 0 6px 26px rgba(17, 17, 27, 0.78);
+}
+
+/* Borderless frosted glass shell + card (proportioned for 1920x1080 @ 1.0x cage) */
+overlay.greeter-card-shell {
+    border-radius: 16px;
+    box-shadow: 0 20px 56px rgba(17, 17, 27, 0.42);
+}
+
+box.greeter-card {
+    background-color: rgba(24, 24, 37, 0.52);
+    background-image: none;
+    color: #cdd6f4;
+    border: none;
+    border-radius: 16px;
+    padding: 36px 40px;
+    min-width: 540px;
+}
+
+/* Form field labels (User / Password / Session) */
+label.greeter-field-label {
+    color: #bac2de;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+    font-weight: 500;
+    min-width: 96px;
+}
+
+/* Text and Password inputs */
+entry.greeter-entry,
+passwordentry.greeter-entry {
+    background-color: rgba(49, 50, 68, 0.44);
+    color: #cdd6f4;
+    caret-color: #cba6f7;
+    border: 1.5px solid rgba(69, 71, 90, 0.72);
+    border-radius: 12px;
+    padding: 0 14px;
+    min-height: 44px;
+    min-width: 336px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+entry.greeter-entry > text,
+passwordentry.greeter-entry > text {
+    background-color: transparent;
+    color: #cdd6f4;
+    caret-color: #cba6f7;
+    outline-style: none;
+    box-shadow: none;
+    min-height: 40px;
+}
+
+passwordentry.greeter-entry > image,
+passwordentry.greeter-entry > button {
+    color: #a6adc8;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+passwordentry.greeter-entry > image:hover,
+passwordentry.greeter-entry > button:hover {
+    color: #cba6f7;
+}
+
+entry.greeter-entry:focus-within,
+passwordentry.greeter-entry:focus-within {
+    background-color: rgba(49, 50, 68, 0.62);
+    border-color: #cba6f7;
+    box-shadow: 0 0 0 2px rgba(203, 166, 247, 0.24);
+}
+
+entry.greeter-entry selection,
+passwordentry.greeter-entry selection {
+    background-color: #cba6f7;
+    color: #11111b;
+}
+
+/* Session DropDown */
+dropdown.greeter-session > button {
+    background-color: rgba(49, 50, 68, 0.44);
+    color: #89b4fa;
+    border: 1.5px solid rgba(69, 71, 90, 0.72);
+    border-radius: 12px;
+    padding: 0 14px;
+    min-height: 44px;
+    min-width: 336px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+    font-weight: 500;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+dropdown.greeter-session > button label {
+    color: #89b4fa;
+    font-weight: 500;
+}
+
+dropdown.greeter-session > button:hover,
+dropdown.greeter-session > button:focus,
+dropdown.greeter-session > button:checked {
+    background-color: rgba(56, 58, 80, 0.68);
+    border-color: #cba6f7;
+}
+
+dropdown.greeter-session popover > contents {
+    background-color: rgba(30, 30, 46, 0.92);
+    border: 1.5px solid rgba(203, 166, 247, 0.65);
+    border-radius: 12px;
+    padding: 6px;
+    box-shadow: 0 16px 40px rgba(17, 17, 27, 0.75);
+}
+
+dropdown.greeter-session popover listview {
+    background-color: transparent;
+}
+
+dropdown.greeter-session popover listview > row {
+    color: #cdd6f4;
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 14px;
+}
+
+dropdown.greeter-session popover listview > row:hover,
+dropdown.greeter-session popover listview > row:selected {
+    background-color: #45475a;
+    color: #cba6f7;
+    font-weight: 600;
+}
+
+/* Inline PAM status / error message */
+label.greeter-status {
+    color: #f38ba8;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 13.5px;
+    font-weight: 500;
+    margin-top: 2px;
+}
+
+label.greeter-status.info {
+    color: #89b4fa;
+}
+
+/* Cancel (ghost) & Log in (mauve pill) buttons */
+button.greeter-cancel {
+    background-color: transparent;
+    color: #bac2de;
+    border: 1.5px solid rgba(69, 71, 90, 0.72);
+    border-radius: 12px;
+    padding: 0 22px;
+    min-height: 42px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+    font-weight: 600;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+button.greeter-cancel:hover,
+button.greeter-cancel:focus {
+    background-color: rgba(49, 50, 68, 0.56);
+    border-color: #6c7086;
+    color: #cdd6f4;
+}
+
+button.greeter-cancel:active {
+    background-color: rgba(69, 71, 90, 0.75);
+}
+
+button.greeter-login {
+    background-color: #cba6f7;
+    color: #1e1e2e;
+    border: none;
+    border-radius: 12px;
+    padding: 0 24px;
+    min-height: 42px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+    font-weight: 700;
+    transition: background-color 140ms ease;
+}
+
+button.greeter-login label {
+    color: #1e1e2e;
+    font-weight: 700;
+}
+
+button.greeter-login:hover,
+button.greeter-login:focus {
+    background-color: #f5c2e7;
+}
+
+button.greeter-login:active {
+    background-color: #89b4fa;
+}
+
+button.greeter-login:disabled {
+    opacity: 0.65;
+}

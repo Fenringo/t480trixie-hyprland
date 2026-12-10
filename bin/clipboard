@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Instant searchable clipboard history picker inside sysmenu-daemon (Super + V).
+set -euo pipefail
+
+cmd="${1:-toggle}"
+dir="${XDG_RUNTIME_DIR:-/tmp/sysmenu-$(id -u)}"
+fifo="$dir/sysmenu.fifo"
+lock="$dir/sysmenu-daemon.lock"
+sess="$dir/sysmenu.session"
+
+daemon_ready() {
+    [ -p "$fifo" ] && [ -e "$lock" ] && ! ( exec 8<"$lock" && flock -n 8 ) 2>/dev/null || return 1
+    if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        [ -r "$sess" ] || return 1
+        local swl="" ssig=""
+        { IFS= read -r swl || true; IFS= read -r ssig || true; } < "$sess"
+        [ -n "${WAYLAND_DISPLAY:-}" ] && [ "$swl" != "$WAYLAND_DISPLAY" ] && return 1
+        [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ "$ssig" != "$HYPRLAND_INSTANCE_SIGNATURE" ] && return 1
+    fi
+    return 0
+}
+
+if daemon_ready; then
+    timeout 0.5 sh -c 'printf "clipboard %s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null && exit 0
+fi
+
+if [ -x "$HOME/.local/bin/sysmenu" ]; then
+    "$HOME/.local/bin/sysmenu" start >/dev/null 2>&1 || true
+    if daemon_ready; then
+        timeout 0.5 sh -c 'printf "clipboard %s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null && exit 0
+    fi
+fi
+
+# Safe dmenu fallback if GTK4 layer-shell daemon failed to start
+if command -v fuzzel >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1; then
+    sel=$(cliphist list | fuzzel --dmenu || true)
+    if [ -n "$sel" ]; then
+        printf '%s\n' "$sel" | cliphist decode | wl-copy
+        exit 0
+    fi
+    exit 0
+fi
+
+echo "clipboard: sysmenu-daemon is not responding (run: sysmenu restart)" >&2
+exit 1

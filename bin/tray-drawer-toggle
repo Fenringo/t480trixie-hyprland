@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CFG="$HOME/.config/waybar/tray-popup.jsonc"
+CSS="$HOME/.config/waybar/tray-popup.css"
+SYSMENU="$HOME/.local/bin/sysmenu"
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp/sysmenu-$(id -u)}"
+mkdir -p "$RUNTIME" && chmod 700 "$RUNTIME" 2>/dev/null || true
+STATE="$RUNTIME/waybar-tray-open"
+FIFO="$RUNTIME/sysmenu.fifo"
+LOCK="$RUNTIME/sysmenu-daemon.lock"
+SESSION_FILE="$RUNTIME/sysmenu.session"
+ME="$(id -un)"
+
+sig_caught() {
+    local pid="$1" sig="$2" mask=""
+    [ -r "/proc/$pid/status" ] || return 1
+    mask="$(awk '/^SigCgt:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null || true)"
+    [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || return 1
+    (( sig >= 1 && sig <= 62 )) || return 1
+    (( (0x$mask & (1 << (sig - 1))) != 0 ))
+}
+
+wait_sig_caught() {
+    local pid="$1" sig="$2" tries="${3:-60}"
+    for _ in $(seq 1 "$tries"); do
+        kill -0 "$pid" 2>/dev/null || return 1
+        sig_caught "$pid" "$sig" && return 0
+        sleep 0.025
+    done
+    sig_caught "$pid" "$sig"
+}
+
+popup_pids() {
+    local pid
+    for pid in $(pgrep -u "$ME" -x waybar 2>/dev/null || true); do
+        if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'tray-popup\.jsonc'; then
+            printf '%s\n' "$pid"
+        fi
+    done
+}
+
+popup_running() {
+    [ -n "$(popup_pids)" ]
+}
+
+ensure_popup() {
+    if ! popup_running; then
+        printf '0\n' > "$STATE"
+        nohup setsid waybar -c "$CFG" -s "$CSS" >/dev/null 2>&1 </dev/null &
+        local usr1_sig rtmin_sig rtmin9_sig pid=""
+        usr1_sig="$(kill -l USR1 2>/dev/null || echo 10)"
+        rtmin_sig="$(kill -l RTMIN 2>/dev/null || echo 34)"
+        rtmin9_sig=$((rtmin_sig + 9))
+        for _ in $(seq 1 40); do
+            pid="$(popup_pids | head -n1)"
+            [ -n "$pid" ] && break
+            sleep 0.025
+        done
+        if [ -n "$pid" ]; then
+            wait_sig_caught "$pid" "$usr1_sig" 80 || true
+            wait_sig_caught "$pid" "$rtmin9_sig" 40 || true
+        fi
+    fi
+}
+
+daemon_alive() {
+    [ -p "$FIFO" ] && [ -e "$LOCK" ] && ! ( exec 8<"$LOCK" && flock -n 8 ) 2>/dev/null || return 1
+    if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        [ -r "$SESSION_FILE" ] || return 1
+        local swl="" ssig=""
+        { IFS= read -r swl || true; IFS= read -r ssig || true; } < "$SESSION_FILE"
+        [ -n "${WAYLAND_DISPLAY:-}" ] && [ "$swl" != "$WAYLAND_DISPLAY" ] && return 1
+        [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ "$ssig" != "$HYPRLAND_INSTANCE_SIGNATURE" ] && return 1
+    fi
+    return 0
+}
+
+send_backdrop() {
+    local cmd="$1"
+    # Hot path: unified sysmenu-daemon is already warm -> write FIFO in ~1ms
+    if daemon_alive; then
+        timeout 0.5 sh -c 'printf "tray %s\n" "$1" > "$2"' _ "$cmd" "$FIFO" 2>/dev/null && return 0
+    fi
+    # Cold path: auto-start daemon once on show (never blocks popup opening;
+    # sysmenu-daemon reads $STATE once initialized so stale shows cannot happen)
+    if [ "$cmd" = "show" ] && [ -x "$SYSMENU" ]; then
+        nohup setsid "$SYSMENU" start >/dev/null 2>&1 </dev/null &
+    fi
+}
+
+is_open() {
+    [ -f "$STATE" ] && [ "$(cat "$STATE" 2>/dev/null || echo 0)" = "1" ]
+}
+
+signal_popup_usr1() {
+    local usr1_sig pid
+    usr1_sig="$(kill -l USR1 2>/dev/null || echo 10)"
+    for pid in $(popup_pids); do
+        if wait_sig_caught "$pid" "$usr1_sig" 40; then
+            kill -USR1 "$pid" 2>/dev/null || true
+        fi
+    done
+}
+
+signal_bars() {
+    local rtmin_sig rtmin9_sig pid
+    rtmin_sig="$(kill -l RTMIN 2>/dev/null || echo 34)"
+    rtmin9_sig=$((rtmin_sig + 9))
+    for pid in $(pgrep -u "$ME" -x waybar 2>/dev/null || true); do
+        sig_caught "$pid" "$rtmin9_sig" && kill -s "RTMIN+9" "$pid" 2>/dev/null || true
+    done
+}
+
+tray_count() {
+    if command -v busctl >/dev/null 2>&1; then
+        local out
+        out="$(busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>/dev/null || true)"
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out" | awk '{print $2+0}'
+            return
+        fi
+    fi
+    echo 1
+}
+
+hide_popup_only() {
+    local was_open=0
+    is_open && was_open=1
+    printf '0\n' > "$STATE"
+    if [ "$was_open" -eq 1 ]; then
+        popup_running && signal_popup_usr1
+        signal_bars
+    fi
+}
+
+case "${1:-toggle}" in
+    toggle)
+        ensure_popup
+        if is_open; then
+            hide_popup_only
+            send_backdrop hide
+        else
+            printf '1\n' > "$STATE"
+            send_backdrop show
+            signal_popup_usr1
+            signal_bars
+        fi
+        ;;
+    show)
+        ensure_popup
+        if ! is_open; then
+            printf '1\n' > "$STATE"
+            send_backdrop show
+            signal_popup_usr1
+            signal_bars
+        fi
+        ;;
+    close|hide)
+        hide_popup_only
+        send_backdrop hide
+        ;;
+    close-quiet)
+        hide_popup_only
+        ;;
+    status)
+        if is_open; then
+            printf '{"text":"...","class":"open","tooltip":"Hide tray icons"}\n'
+        else
+            printf '{"text":"...","class":"closed","tooltip":"Show tray icons"}\n'
+        fi
+        ;;
+    empty)
+        if [ "$(tray_count)" -eq 0 ]; then
+            printf '{"text":"no icons","class":"empty"}\n'
+        else
+            printf '{"text":"","class":"hidden"}\n'
+        fi
+        ;;
+esac

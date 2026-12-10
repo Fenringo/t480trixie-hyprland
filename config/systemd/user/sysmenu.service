@@ -1,0 +1,19 @@
+[Unit]
+Description=Unified Catppuccin Mocha GTK4 System Menus Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecCondition=/bin/sh -c '[ -n "${WAYLAND_DISPLAY:-}" ] && { [ -S "${WAYLAND_DISPLAY}" ] || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/${WAYLAND_DISPLAY}" ]; }'
+ExecStart=%h/.local/bin/sysmenu-daemon
+Restart=on-failure
+RestartSec=0.4
+KillMode=mixed
+TimeoutStopSec=3
+PassEnvironment=WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP DISPLAY XDG_CONFIG_HOME XDG_DATA_DIRS PATH
+
+[Install]
+WantedBy=graphical-session.target

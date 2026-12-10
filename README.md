@@ -1,98 +1,121 @@
 # ThinkPad T480 - Debian 13 (Trixie) & Hyprland
 
-A clean, reproducible setup guide and automated rice script (`rice-setup-custom.sh`) for running **Debian 13 "trixie"** with **Hyprland 0.55** (via official `trixie-backports`) on a **Lenovo ThinkPad T480**, themed with **Catppuccin Mocha**.
+A clean, modular Catppuccin Mocha desktop setup and installer (`install.sh`) for running **Debian 13 "trixie"** with **Hyprland 0.55** (via `trixie-backports`) on a **Lenovo ThinkPad T480**.
+
+> **Note:** The legacy monolithic `rice-setup-custom.sh` script is superseded by the modular `install.sh` + section scripts (`modules/01-hyprland.sh` through `modules/07-system.sh`).
 
 ---
 
 ## Previews
 
-![Clean desktop with Catppuccin Mocha Waybar on ThinkPad T480](screenshots/2026-12-07_15-25-05.png)
-*Clean desktop on ThinkPad T480 (1920×1080 at `1.25` scaling) with floating Waybar, system tray (`udiskie`, Wi-Fi, Bluetooth, OpenSnitch), and dual batteries (`B0`/`B1`).*
+![Clean desktop with floating rounded Catppuccin Mocha Waybar on ThinkPad T480](screenshots/2026-12-09_09-05-09.png)
+*Clean desktop on ThinkPad T480 (1920x1080 at `1.25` scaling) with floating rounded Waybar, expandable `...` system tray drawer, clickable `WIFI` network editor trigger, and dual batteries (`B0`/`B1`).*
 
-| App Launcher (`Super + D`) | Dwindle Tiling & Blur |
+| App Launcher (`Super + D`) | Keybind Cheatsheet (`Super + /`) |
 | :---: | :---: |
-| ![Fuzzel app launcher themed in Catppuccin Mocha with Papirus-Dark icons](screenshots/2026-12-07_15-25-18.png) | ![Three-pane dwindle tiling layout with blurred kitty terminals and Firefox ESR](screenshots/2026-12-07_15-26-24.png) |
-| *`fuzzel` with `Papirus-Dark` icons, `gufw`, OpenSnitch, and HyprMod* | *Blurred `kitty` terminals, mauve-to-blue gradient border, and Firefox ESR* |
+| ![GTK4 sysmenu app launcher over Thunar](screenshots/2026-12-09_09-11-33.png) | ![GTK4 searchable Keybind Cheatsheet overlay](screenshots/2026-12-09_09-10-23.png) |
+| *Preloaded GTK4 `Apps` overlay with cached `.desktop` search & `tty` badges* | *Instant searchable cheatsheet listing all 50 bindings across 9 categories* |
 
-| Compact Switcher (`Alt + Tab`) | HyprMod & Multi-Workspace (`Alt + Tab`) |
+| Screenshot Menu (`Super + S`) | Compact Switcher (`Alt + Tab`) |
 | :---: | :---: |
-| ![Compact GTK4 Alt+Tab window switcher over side-by-side split kitty terminals](screenshots/2026-12-07_15-25-56.png) | ![HyprMod live settings GUI tiled with Firefox ESR, kitty, and multi-workspace Alt+Tab overlay](screenshots/2026-12-07_15-31-46.png) |
-| *Centered GTK4 (`gtk4-layer-shell`) MRU overlay over split `kitty` panes* | *Live `HyprMod` GUI tiled with Firefox & `kitty`, switching across workspaces* |
+| ![GTK4 Screenshot action card with keycaps](screenshots/2026-12-09_09-11-41.png) | ![Compact GTK4 Alt+Tab window switcher over kitty panes](screenshots/2026-12-07_15-25-56.png) |
+| *Single-keystroke screenshot captures (`f`, `c`, `r`, `s`, `w`, `3`, `5`)* | *MRU window switcher (`hyprland.lua` `alttab` submap + GTK4 layer-shell)* |
+
+---
+
+## Architecture (`sysmenu-daemon`)
+
+All desktop menus stay preloaded inside one 0%-idle-CPU GTK4 + `gtk4-layer-shell` daemon (`~/.local/bin/sysmenu-daemon`) so opening any overlay takes milliseconds and resetting the UI (`Super + Ctrl + Shift + M` or `sysmenu restart`) never disturbs open apps. Notifications (`mako`) and Waybar's SNI tray run as separate daemons, with the `sysmenu` CLI managing their startup, restarts, and health checks (`sysmenu start|restart|status`) while `Super + N` / `Super + Shift + N` talk to `makoctl` directly.
+
+```text
++-----------------------------------------------------------------------------+
+|  hyprland.lua binds  |  Waybar ("..." / WIFI)  |  systemd user / watchdog   |
++-----------+----------+-----------+--------------+-------------+-------------+
+            |                      |                            |
+            v                      v                            |
+     [Client Shims]       [tray-drawer-toggle]                  |
+     clipboard, power-menu, toggles state + SIGUSR1             |
+     alttab, keybinds, shot popup bar + SIGRTMIN+9              |
+            |                      |                            |
+            +---- writes ~1ms -----+                            |
+                  to $XDG_RUNTIME_DIR/sysmenu.fifo              |
+                           |                                    |
+                           v                                    v
++-----------------------------------------------------------------------------+
+|  sysmenu-daemon (GTK4 + gtk4-layer-shell)                                   |
+|                                                                             |
+|  SysMenuCoordinator                    7 Preloaded Overlays                 |
+|   - Single active panel lock            1. LauncherPanel   (Super + D)      |
+|   - safe_call auto-recovery             2. ClipboardPanel  (Super + V)      |
+|   - DesktopCache (.desktop + icons)     3. KeybindsPanel   (Super + /)      |
+|   - Hyprland .socket2.sock watcher      4. ScreenshotPanel (Super + S)      |
+|     (auto-closes tray on focus change)  5. PowerPanel      (Super + X)      |
+|                                         6. AltTabPanel     (Alt + Tab)      |
+|                                         7. TrayBackdrop    (click-to-close) |
++--------------------------+--------------------------------------------------+
+                           |
+         +-----------------+-----------------+
+         v                                   v
+  [Detached Workers]                [Companion Daemons]
+  grim/slurp, Gio app launch,       mako (notifications/OSD)
+  systemctl, hl.dsp.submap("reset") waybar -c tray-popup.jsonc (SNI icons)
+```
 
 ---
 
 ## Features
 
-- **Minimal Debian 13 Base:** Installed from the Debian 13.8 `amd64` netinst ISO using standard unencrypted partitioning (all files in one partition, no bloat).
-- **Official Packages Only:** Hyprland `0.55.x` and companion portals installed cleanly from `trixie-backports`, with no compiling or third-party PPAs.
-- **Modern Lua Config:** Uses Hyprland 0.55's native `hyprland.lua` configuration format.
-- **ThinkPad T480 Tuned:**
-  - Intel microcode, Wi-Fi (`iwlwifi`), graphics, and SOF audio firmware.
-  - Dual-battery (`BAT0` & `BAT1`) charge thresholds (`75%`–`80%`) via `tlp` + `thermald`.
-  - Dual-battery indicator in Waybar + low-battery warning script (`15%` and `5%`).
-  - Backported `fwupd` for safe BIOS and Thunderbolt firmware updates.
-- **Catppuccin Mocha Rice (`rice-setup-custom.sh`):**
-  - **Login & Boot:** `greetd` + Mocha Card graphical `gtkgreet` (with optional Plymouth silent boot splash)
-  - **Bar & Launcher:** `waybar` + `fuzzel` (plus instant searchable keybind finder & screenshot menu)
-  - **Instant Overlays:** 0%-idle-CPU GTK4 (`gtk4-layer-shell`) `Alt + Tab` window switcher and `Super + X` power menu daemons
-  - **Notifications & Terminal:** `mako` + translucent blurred `kitty`
-  - **Lock, Idle & Wallpaper:** blurred-screenshot `hyprlock`, `hypridle`, `swaybg`
-  - **Security (optional prompt):** `ufw` + Wayland-ready `gufw` and `OpenSnitch` application firewall (configured with `proc` monitor for Debian 13's kernel and floating top-right popups)
-  - **Utilities & Theming:** `thunar`, `udiskie`, `imv`, `grim`/`slurp`, `wf-recorder`, `cliphist`, `qt5ct`/`qt6ct`, `Papirus-Dark` icons
-  - Automatic `.bak-<timestamp>` backups before overwriting any existing config.
-  - Please note that on some menus i wasnt able to provide a screenshot due to insufficient hardware/software and im too lazy to mess with VMs, maybe ill add it later once my system is entirely configured to my liking
+- **Minimal Debian 13 Base:** Installed from the Debian 13 `amd64` netinst ISO using clean official packages (`trixie-backports` for Hyprland `0.55.x`).
+- **Modern Lua Config:** Uses Hyprland 0.55's native `hyprland.lua` format (`hl.bind`, `hl.define_submap`, `hl.dsp.*`).
+- **ThinkPad T480 Tuned:** Dual-battery (`BAT0` & `BAT1`) thresholds (`75%`–`80%`) via `tlp` + `thermald`, dual-battery Waybar readout, low-battery alerts (`15%` / `5%`), Intel KMS + audio firmware, and `fwupd`.
+- **Unified GTK4 Menus (`sysmenu-daemon`):** Instant preloaded App Launcher (`Super + D`), Clipboard History (`Super + V`), Keybind Cheatsheet (`Super + /`), Screenshot card (`Super + S`), 5-tile Power Dock (`Super + X`), MRU `Alt + Tab`, and click-anywhere tray backdrop (`glass` borderless frosted blur default or `original` bordered mode).
+- **Minimal Floating Waybar (`rounded`):** Top workspaces (`1` `2`), centered date/time, click-to-configure `WIFI` (`nm-connection-editor`), hardware/battery readouts, and an expandable `...` drawer holding `udiskie`, `blueman-applet`, and `opensnitch-ui` (no close `X` button—click anywhere on the screen to dismiss).
+- **Boot & Login:** Optional Catppuccin Mocha Plymouth splash (`apply-bootsplash` with `LOGO=takkun` default + LUKS passphrase support) and unified `greetd` + `cage` + `t480-greeter` card (`gtkgreet` fallback).
+- **Firewall Stack (`apply-firewall`):** `ufw` + Wayland-ready `gufw` (`gufw-wayland`) + `OpenSnitch` outbound prompts with Catppuccin Mocha Qt5 styling.
+- **Safety & Reset:** `.bak-<timestamp>` backups before overwriting configs, `Super + Ctrl + Shift + M` (`sysmenu restart --notify`), `sysmenu status`, and `apply-bootsplash --uninstall`.
 
 ---
 
 ## Repository Contents
 
-| File | Description |
+| Path | Description |
 | --- | --- |
-| `rice-setup-custom.sh` | Configures `~/.config/{hypr,waybar,fuzzel,mako,kitty,qt5ct,qt6ct}`, graphical `gtkgreet`, helper scripts (`~/.local/bin/*`), and optional boot/firewall setup |
-| `Debian_13_and_Hyprland_on_ThinkPad_T480.md` | Full step-by-step installation, BIOS, firmware, package, and troubleshooting guide |
-| `KEYBINDS.md` | Complete Hyprland keybinds cheatsheet |
+| `install.sh` | Modular installer entry point (`--only`, `--skip`, `--select`, `--list`, `--remote`) |
+| `modules/*.sh` | Split installers (`01-hyprland` through `07-system`) |
+| `config/*` | Hyprland Lua, Waybar (`rounded`/`flush` + tray popup), `greetd`, `mako`, `kitty`, optional `fuzzel`, GTK/Qt themes, systemd unit |
+| `bin/*` | `sysmenu-daemon`, `sysmenu`, shims (`clipboard`, `power-menu`, `keybinds`, `alttab`), `screenshot`, `tray-drawer-toggle`, `apply-bootsplash`, `apply-firewall`, `sync-appimages` |
+| `MODULAR_STRUCTURE.md` | Full modular file map and `sysmenu` architecture diagram |
+| `COMPONENTS.md` | Plain-language maintainer handbook explaining every component |
+| `GUARDRAILS.md` | Core invariants and appendable mistake log for AI sessions & maintainers |
+| `CHANGELOG.md` | History of additions, removals, and bug fixes |
+| `Debian_13_and_Hyprland_on_ThinkPad_T480.md` | Full step-by-step Debian 13, BIOS, firmware, package, and troubleshooting guide |
+| `KEYBINDS.md` | Complete 50-binding cheatsheet matching `hyprland.lua` & `Super + /` |
 
 ---
 
 ## Quick Start
 
-1. Follow sections **1–4** of the [installation guide](./Debian_13_and_Hyprland_on_ThinkPad_T480.md) to install Debian 13, configure T480 firmware/power, and install Hyprland + `greetd`.
-2. Copy `rice-setup-custom.sh` onto your T480 and run it **without `sudo`**:
+1. Follow sections **1–4** of [Debian_13_and_Hyprland_on_ThinkPad_T480.md](./Debian_13_and_Hyprland_on_ThinkPad_T480.md) to install Debian 13, firmware/power tuning, and Hyprland + `greetd`.
+2. Run the modular installer directly (or clone and run locally):
 
    ```bash
-   bash ~/rice-setup-custom.sh
-   sudo reboot
+   curl -fsSL https://raw.githubusercontent.com/Fenringo/t480trixie-hyprland/development/install.sh | bash
    ```
 
-   *(Optional)* To also install [HyprMod](https://github.com/BlueManCZ/hyprmod), run:
+   Or from a local clone:
 
    ```bash
-   INSTALL_HYPRMOD=1 bash ~/rice-setup-custom.sh
+   cd ~/t480trixie-hyprland
+   bash install.sh
    ```
 
-3. *(Optional)* Save a wallpaper to `~/Pictures/wall.png` or `~/Pictures/wall.jpg` and adjust `scale` in `~/.config/hypr/hyprland.lua` (`1.25` default for 1080p, `1` unscaled, `1.5` for WQHD).
+   Install or update only specific sections/components anytime:
 
----
+   ```bash
+   bash install.sh --select
+   bash install.sh --only waybar,sysmenu
+   bash install.sh --skip greeter,system
+   bash install.sh --list
+   ```
 
-## Keybinds (`Super` = Windows key)
-
-| Shortcut | Action |
-| --- | --- |
-| `Super + Return` | Open terminal (`kitty`) |
-| `Super + D` | App launcher (`fuzzel`) |
-| `Super + /` / `Super + F1` | Searchable keybind finder |
-| `Super + B` / `Super + E` | Browser (`firefox-esr`) / Files (`thunar`) |
-| `Super + Q` | Close active window |
-| `Super + H / J / K / L` | Move focus (`+ Shift` to move window, `+ Ctrl` to resize) |
-| `Super + 1…0` | Switch workspace (`+ Shift` to move window) |
-| `Alt + Tab` | MRU window switcher across workspaces |
-| `Super + Shift + Tab` | Searchable window menu |
-| `Super + F` / `Super + M` | Fullscreen / Maximize |
-| `Super + V` | Clipboard history |
-| `Super + S` | Screenshot menu (full, region, active window, 3s / 5s delay) |
-| `Print` / `Super + Shift + S` | Save & copy full screenshot / Copy region screenshot |
-| `Super + Shift + R` / `Super + Ctrl + R` | Record region / Record full screen |
-| `Super + X` | Power menu (Lock, Suspend, Log out, Reboot, Shut down) |
-| `Super + Escape` | Lock screen immediately |
-
-See [KEYBINDS.md](./KEYBINDS.md) and the [full guide](./Debian_13_and_Hyprland_on_ThinkPad_T480.md) for every binding, external monitor setup, freezing backports with `apt-mark hold`, and troubleshooting.
+3. *(Optional)* Save a wallpaper to `~/Pictures/wall.png` (or `.jpg`) and run `sysmenu status` to verify `sysmenu-daemon`, `mako`, and the Waybar tray popup.

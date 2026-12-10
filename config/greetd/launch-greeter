@@ -1,0 +1,24 @@
+#!/bin/sh
+export GTK_THEME="Adwaita:dark"
+export XDG_CONFIG_HOME="/etc/greetd"
+export XCURSOR_THEME="Adwaita"
+export XCURSOR_SIZE="24"
+log="/dev/null"
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/t480-greeter.log"
+fi
+
+if [ -x /etc/greetd/t480-greeter ] && /usr/bin/python3 -c 'import gi; gi.require_version("Gtk","4.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
+    /etc/greetd/t480-greeter --css /etc/greetd/greeter.css >"$log" 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        exit 0
+    fi
+fi
+
+# Fallback to gtkgreet if GTK4/PyGObject is unavailable or exits non-zero
+export GTK_CSD=0
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+    log="$XDG_RUNTIME_DIR/gtkgreet.log"
+fi
+exec gtkgreet -s /etc/greetd/gtkgreet.css >"$log" 2>&1

@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+# Installs and configures the firewall stack (Debian 13). Run as your normal user; safe to re-run.
+#   ufw + gufw    inbound firewall and its GUI (with Wayland/XWayland pkexec wrapper)
+#   OpenSnitch    outbound per-application firewall (daemon + Catppuccin Qt5 tray UI & popup)
+#
+# Optional overrides (environment):
+#   OS_ACTION=deny|allow|reject             what a prompt does when you don't answer in time (default: deny)
+#   OS_DURATION=always|until-restart|once   duration pre-selected in the prompt              (default: always)
+#   OS_TIMEOUT=30                           seconds before the prompt applies OS_ACTION      (default: 30)
+#   OS_SEED_RULES=1|0                       baseline allow rules for system services         (default: 1)
+#   OS_UFW_ENABLE=1|0                       turn ufw on: deny incoming, allow outgoing       (default: 1)
+#   OS_PROC_MONITOR=proc|ebpf|audit|keep    daemon process monitor backend                   (default: proc)
+#                                           (Debian 13 kernel 6.12 rejects opensnitch 1.6.9 eBPF opensnitch-procs.o)
+set -euo pipefail
+[ "$(id -u)" -ne 0 ] || { echo "Run without sudo (sudo is invoked only when needed)." >&2; exit 1; }
+
+OS_ACTION="${OS_ACTION:-deny}"
+OS_DURATION="${OS_DURATION:-always}"
+OS_TIMEOUT="${OS_TIMEOUT:-30}"
+OS_SEED_RULES="${OS_SEED_RULES:-1}"
+OS_UFW_ENABLE="${OS_UFW_ENABLE:-1}"
+OS_PROC_MONITOR="${OS_PROC_MONITOR:-proc}"
+
+case "$OS_ACTION" in deny|allow|reject) ;; *) echo "Invalid OS_ACTION '$OS_ACTION' (deny|allow|reject)." >&2; exit 1 ;; esac
+case "$OS_DURATION" in always|until-restart|once) ;; *) echo "Invalid OS_DURATION '$OS_DURATION' (always|until-restart|once)." >&2; exit 1 ;; esac
+[[ "$OS_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "OS_TIMEOUT must be a whole number of seconds." >&2; exit 1; }
+case "$OS_SEED_RULES" in 0|1) ;; *) echo "Invalid OS_SEED_RULES '$OS_SEED_RULES' (0|1)." >&2; exit 1 ;; esac
+case "$OS_UFW_ENABLE" in 0|1) ;; *) echo "Invalid OS_UFW_ENABLE '$OS_UFW_ENABLE' (0|1)." >&2; exit 1 ;; esac
+case "$OS_PROC_MONITOR" in proc|ebpf|audit|keep) ;; *) echo "Invalid OS_PROC_MONITOR '$OS_PROC_MONITOR' (proc|ebpf|audit|keep)." >&2; exit 1 ;; esac
+
+echo "Installing ufw, gufw and OpenSnitch..."
+sudo apt-get update -qq
+# qtwayland5 = native Wayland for Qt5 UI; qt5ct = Catppuccin theme; x11-xserver-utils = xhost fallback for gufw
+sudo apt-get install -y ufw gufw opensnitch python3-opensnitch-ui qtwayland5 qt5ct x11-xserver-utils
+
+# --- gufw launcher for Hyprland / Wayland ---
+# gufw runs its GTK3 GUI as root via pkexec, which strips WAYLAND_DISPLAY / XDG_RUNTIME_DIR /
+# DISPLAY / XAUTHORITY, so on Wayland the window fails to open. This wrapper:
+#   1. Ensures a polkit authentication agent (hyprpolkitagent) is running before pkexec.
+#   2. Passes Wayland socket, dark theme, WebKit2 EGL workarounds, and GSETTINGS_BACKEND=memory
+#      (so root GTK3 never drops root-owned dconf files inside your $XDG_RUNTIME_DIR).
+#   3. Automatically falls back to XWayland (scoped `xhost +si:localuser:root`, revoked on exit)
+#      if native Wayland crashes immediately (never re-prompts on polkit cancel rc=126/127).
+# Force XWayland explicitly anytime: GUFW_XHOST=1 gufw-wayland
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+cat > "$HOME/.local/bin/gufw-wayland" <<'GW_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+notify_err() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -u normal -a "gufw-wayland" "Firewall Configuration (gufw)" "$1" 2>/dev/null || true
+    fi
+}
+
+user="$(id -un)"
+gufw_pkexec="$(command -v gufw-pkexec 2>/dev/null || echo /usr/bin/gufw-pkexec)"
+if [ ! -x "$gufw_pkexec" ]; then
+    msg="gufw-pkexec not found. Install gufw first (sudo apt install gufw)."
+    echo "gufw-wayland: $msg" >&2
+    notify_err "$msg"
+    exit 1
+fi
+
+# Resolve runtime dir and Wayland socket if launched outside the shell environment
+runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -d "$runtime_dir" ]; then
+    for sock in "$runtime_dir"/wayland-*; do
+        case "$sock" in *.lock) continue ;; esac
+        if [ -S "$sock" ]; then
+            WAYLAND_DISPLAY="$(basename "$sock")"
+            export WAYLAND_DISPLAY
+            break
+        fi
+    done
+fi
+
+# Make sure a polkit authentication agent is active so pkexec can show a password prompt
+if ! pgrep -u "$user" -f 'polkit.*agent|hyprpolkitagent|polkit-gnome|lxpolkit|mate-polkit' >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user start hyprpolkitagent >/dev/null 2>&1 || true
+        sleep 0.3
+    fi
+fi
+
+log_file="/dev/null"
+if [ -d "$runtime_dir" ] && [ -w "$runtime_dir" ]; then
+    log_file="$runtime_dir/gufw-wayland.log"
+    : > "$log_file"
+fi
+
+run_xwayland() {
+    if [ -z "${DISPLAY:-}" ]; then
+        local msg="XWayland DISPLAY is not set (cannot launch gufw over X11)."
+        echo "gufw-wayland: $msg" >&2
+        notify_err "$msg"
+        return 1
+    fi
+    if ! command -v xhost >/dev/null 2>&1; then
+        local msg="xhost missing. Install it with: sudo apt install x11-xserver-utils"
+        echo "gufw-wayland: $msg" >&2
+        notify_err "$msg"
+        return 1
+    fi
+    xhost +si:localuser:root >/dev/null
+    trap 'xhost -si:localuser:root >/dev/null 2>&1 || true' EXIT
+    local env_args=(
+        "DISPLAY=$DISPLAY"
+        "GDK_BACKEND=x11"
+        "GTK_THEME=Adwaita:dark"
+        "XCURSOR_THEME=Adwaita"
+        "XCURSOR_SIZE=24"
+        "NO_AT_BRIDGE=1"
+        "GSETTINGS_BACKEND=memory"
+        "WEBKIT_DISABLE_COMPOSITING_MODE=1"
+        "WEBKIT_DISABLE_DMABUF_RENDERER=1"
+    )
+    if [ -n "${XAUTHORITY:-}" ]; then
+        env_args+=("XAUTHORITY=$XAUTHORITY")
+    fi
+    pkexec env "${env_args[@]}" "$gufw_pkexec" "$user" 2>>"$log_file"
+}
+
+if [ "${GUFW_XHOST:-0}" = "1" ]; then
+    rc=0
+    run_xwayland || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 126 ]; then
+        msg="gufw (XWayland) exited with status $rc. See $log_file"
+        echo "gufw-wayland: $msg" >&2
+        [ -s "$log_file" ] && cat "$log_file" >&2
+        notify_err "$msg"
+    fi
+    exit "$rc"
+fi
+
+wl_sock=""
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    case "$WAYLAND_DISPLAY" in
+        /*) wl_sock="$WAYLAND_DISPLAY" ;;
+        *)  wl_sock="$runtime_dir/$WAYLAND_DISPLAY" ;;
+    esac
+fi
+
+if [ -z "$wl_sock" ] || [ ! -S "$wl_sock" ]; then
+    if [ -n "${DISPLAY:-}" ]; then
+        rc=0
+        run_xwayland || rc=$?
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 126 ]; then
+            msg="gufw (XWayland) exited with status $rc. See $log_file"
+            echo "gufw-wayland: $msg" >&2
+            [ -s "$log_file" ] && cat "$log_file" >&2
+            notify_err "$msg"
+        fi
+        exit "$rc"
+    fi
+    msg="No Wayland socket or XWayland DISPLAY found."
+    echo "gufw-wayland: $msg" >&2
+    notify_err "$msg"
+    exit 1
+fi
+
+start_ts="$(date +%s)"
+rc=0
+pkexec env \
+    "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" \
+    "XDG_RUNTIME_DIR=$runtime_dir" \
+    "GDK_BACKEND=wayland" \
+    "GTK_THEME=Adwaita:dark" \
+    "XCURSOR_THEME=Adwaita" \
+    "XCURSOR_SIZE=24" \
+    "NO_AT_BRIDGE=1" \
+    "GSETTINGS_BACKEND=memory" \
+    "WEBKIT_DISABLE_COMPOSITING_MODE=1" \
+    "WEBKIT_DISABLE_DMABUF_RENDERER=1" \
+    "$gufw_pkexec" "$user" 2>"$log_file" || rc=$?
+
+elapsed=$(( $(date +%s) - start_ts ))
+
+# 0 = clean exit, 126 = user canceled polkit prompt
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 126 ]; then
+    exit "$rc"
+fi
+
+# 127 = polkit authorization failed / missing agent
+if [ "$rc" -eq 127 ]; then
+    msg="Authentication failed or no polkit agent running. Check hyprpolkitagent."
+    echo "gufw-wayland: $msg" >&2
+    [ -s "$log_file" ] && cat "$log_file" >&2
+    notify_err "$msg"
+    exit "$rc"
+fi
+
+# Crash under native Wayland (or Wayland/EGL/GTK display error even after typing password slowly)
+# -> retry over XWayland if available
+display_err=0
+if [ -s "$log_file" ] && grep -qiE 'cannot open display|failed to open|wayland|egl_bad|gdk|gtk-error|no display' "$log_file"; then
+    display_err=1
+fi
+if [ "${GUFW_NO_FALLBACK:-0}" != "1" ] && { [ "$elapsed" -lt 20 ] || [ "$display_err" -eq 1 ]; } \
+    && [ -n "${DISPLAY:-}" ] && command -v xhost >/dev/null 2>&1; then
+    echo "gufw-wayland: native Wayland exited ($rc), retrying over XWayland..." >&2
+    rc=0
+    run_xwayland || rc=$?
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 126 ]; then
+        exit "$rc"
+    fi
+fi
+
+msg="gufw exited with status $rc. See $log_file"
+echo "gufw-wayland: $msg" >&2
+[ -s "$log_file" ] && cat "$log_file" >&2
+notify_err "$msg"
+exit "$rc"
+GW_EOF
+chmod +x "$HOME/.local/bin/gufw-wayland"
+
+# Point the app-launcher entry (Super + D) at the wrapper; a user-level .desktop overrides the system one.
+if [ -f /usr/share/applications/gufw.desktop ]; then
+    safe_exec="$(printf '%s' "$HOME/.local/bin/gufw-wayland" | sed 's/[\\|&]/\\&/g')"
+    sed "s|^Exec=.*|Exec=$safe_exec|" /usr/share/applications/gufw.desktop \
+        > "$HOME/.local/share/applications/gufw.desktop"
+    chmod 0644 "$HOME/.local/share/applications/gufw.desktop"
+    command -v update-desktop-database >/dev/null 2>&1 \
+        && update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+fi
+
+# --- ufw (gufw is just a front-end for it; asks for your password via polkit) ---
+if [ "$OS_UFW_ENABLE" = 1 ]; then
+    ufw_out="$(sudo ufw status 2>/dev/null || true)"
+    case "$ufw_out" in
+        "Status: active"*) ;;
+        *)
+            sudo ufw default deny incoming
+            sudo ufw default allow outgoing
+            sudo ufw --force enable
+            ;;
+    esac
+    sudo systemctl enable ufw >/dev/null 2>&1 || true
+fi
+
+# --- OpenSnitch baseline rules: system plumbing only, so a missed prompt can't cut your network ---
+if [ "$OS_SEED_RULES" = 1 ]; then
+    sudo install -d -m 0755 /etc/opensnitchd/rules
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    sed "s/@NOW@/$now/g" <<'RULE_EOF' | sudo tee /etc/opensnitchd/rules/allow-system-essentials.json >/dev/null
+{
+  "created": "@NOW@",
+  "updated": "@NOW@",
+  "name": "allow-system-essentials",
+  "description": "Network management, DNS, time sync and apt (installed by apply-firewall)",
+  "enabled": true,
+  "precedence": false,
+  "nolog": false,
+  "action": "allow",
+  "duration": "always",
+  "operator": {
+    "type": "regexp",
+    "operand": "process.path",
+    "sensitive": false,
+    "data": "^(/usr/sbin/NetworkManager|/usr/sbin/wpa_supplicant|/usr/lib/systemd/systemd-(resolved|timesyncd|networkd)|/usr/lib/apt/methods/.+|/usr/bin/apt(-get)?)$",
+    "list": []
+  }
+}
+RULE_EOF
+    sudo chmod 0600 /etc/opensnitchd/rules/allow-system-essentials.json
+fi
+
+# Ensure manual launches from the app launcher also inherit the Catppuccin Mocha Qt5 palette (qt5ct)
+for os_desk in opensnitch_ui.desktop opensnitch-ui.desktop; do
+    if [ -f "/usr/share/applications/$os_desk" ]; then
+        if grep -q 'QT_QPA_PLATFORMTHEME=' "/usr/share/applications/$os_desk"; then
+            cp "/usr/share/applications/$os_desk" "$HOME/.local/share/applications/$os_desk"
+        else
+            sed 's|^Exec=|Exec=env QT_QPA_PLATFORMTHEME=qt5ct |' "/usr/share/applications/$os_desk" \
+                > "$HOME/.local/share/applications/$os_desk"
+        fi
+        chmod 0644 "$HOME/.local/share/applications/$os_desk"
+        command -v update-desktop-database >/dev/null 2>&1 \
+            && update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+    fi
+done
+
+# Avoid Debian 13 kernel 6.12 BPF verifier rejections on precompiled opensnitch-procs.o
+os_cfg="/etc/opensnitchd/default-config.json"
+os_cfg_changed=0
+if [ "$OS_PROC_MONITOR" != "keep" ] && [ -f "$os_cfg" ]; then
+    tmp_cfg="$(mktemp)"
+    trap 'rm -f "${tmp_cfg:-}"' EXIT
+    rc_cfg=0
+    /usr/bin/python3 - "$os_cfg" "$tmp_cfg" "$OS_PROC_MONITOR" <<'OSCFG_EOF' || rc_cfg=$?
+import json, sys
+src, dst, mode = sys.argv[1:4]
+with open(src, encoding="utf-8") as f:
+    data = json.load(f)
+if data.get("ProcMonitorMethod") == mode:
+    raise SystemExit(10)
+data["ProcMonitorMethod"] = mode
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=4)
+    f.write("\n")
+OSCFG_EOF
+    if [ "$rc_cfg" -eq 0 ]; then
+        [ -f "${os_cfg}.bak" ] || sudo cp "$os_cfg" "${os_cfg}.bak"
+        sudo install -m 0644 -o root -g root "$tmp_cfg" "$os_cfg"
+        os_cfg_changed=1
+        echo "Set OpenSnitch ProcMonitorMethod=$OS_PROC_MONITOR in $os_cfg"
+    elif [ "$rc_cfg" -ne 10 ]; then
+        echo "Warning: could not update ProcMonitorMethod in $os_cfg (leaving unchanged)." >&2
+    fi
+    rm -f "$tmp_cfg"
+    trap - EXIT
+fi
+
+os_svc="opensnitch"
+if ! systemctl cat opensnitch.service >/dev/null 2>&1 \
+    && systemctl cat opensnitchd.service >/dev/null 2>&1; then
+    os_svc="opensnitchd"
+fi
+if [ "$os_cfg_changed" -eq 1 ]; then
+    sudo systemctl enable "$os_svc" >/dev/null 2>&1 || true
+    sudo systemctl restart "$os_svc"
+else
+    sudo systemctl enable --now "$os_svc"
+fi
+
+# --- OpenSnitch UI defaults (~/.config/opensnitch/settings.conf, [global]) ---
+# The UI rewrites this file on exit, so wait until it actually terminates before editing.
+me="$(id -un)"
+ui_was_running=0
+if pgrep -u "$me" -f '[b]in/opensnitch-ui' >/dev/null 2>&1; then
+    ui_was_running=1
+    pkill -u "$me" -f '[b]in/opensnitch-ui' 2>/dev/null || true
+    for _ in $(seq 1 40); do
+        pgrep -u "$me" -f '[b]in/opensnitch-ui' >/dev/null 2>&1 || break
+        sleep 0.1
+    done
+fi
+
+/usr/bin/python3 - "$OS_ACTION" "$OS_DURATION" "$OS_TIMEOUT" <<'OSPY_EOF'
+import glob, os, sys
+import xml.etree.ElementTree as ET
+
+action, duration, timeout = sys.argv[1:4]
+
+# The settings store combo-box *indexes*, and upstream has reordered the duration list
+# between releases (a "12h" entry was added). So read the order from the installed UI.
+ui_files = sorted(glob.glob("/usr/lib/python3*/dist-packages/opensnitch/res/preferences.ui"))
+
+def combo_items(widget):
+    for path in ui_files:
+        try:
+            root = ET.parse(path).getroot()
+        except (ET.ParseError, OSError):
+            continue
+        for w in root.iter("widget"):
+            if w.get("class") == "QComboBox" and w.get("name") == widget:
+                items = []
+                for it in w.findall("item"):
+                    s = it.find("./property[@name='text']/string")
+                    items.append((s.text or "").strip().lower() if s is not None else "")
+                return items
+    return []
+
+def index_of(items, *needles):
+    for i, text in enumerate(items):
+        if any(n in text for n in needles):
+            return i
+    return None
+
+action_items = combo_items("comboUIAction")
+dur_items = combo_items("comboUIDuration")
+
+a_idx = index_of(action_items, action)
+if a_idx is None:                       # long-stable order: deny, allow, reject
+    a_idx = {"deny": 0, "allow": 1, "reject": 2}[action]
+
+needles = {"always": ("always", "forever"),
+           "until-restart": ("until restart", "until reboot"),
+           "once": ("once",)}[duration]
+d_idx = index_of(dur_items, *needles)
+
+values = {"default_action": a_idx, "default_timeout": int(timeout)}
+if d_idx is not None:
+    values["default_duration"] = d_idx
+else:
+    print("Warning: could not read the duration list from the installed UI; set "
+          "Preferences > Pop-ups > Duration yourself.", file=sys.stderr)
+
+def set_keys(path, section, vals):
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    else:
+        lines = []
+    hdr = "[%s]" % section
+    out, in_sec, found, seen = [], False, False, set()
+    def flush():
+        for k, v in vals.items():
+            if k not in seen:
+                out.append("%s=%s" % (k, v))
+                seen.add(k)
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("[") and s.endswith("]"):
+            if in_sec:
+                flush()
+            in_sec = (s == hdr)
+            found = found or in_sec
+        elif in_sec and "=" in s and s[0] not in ";#":
+            k = s.split("=", 1)[0].strip()
+            if k in vals:
+                if k in seen:
+                    continue
+                out.append("%s=%s" % (k, vals[k]))
+                seen.add(k)
+                continue
+        out.append(ln)
+    if in_sec:
+        flush()
+    if not found:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(hdr)
+        flush()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+
+conf = os.path.expanduser("~/.config/opensnitch/settings.conf")
+os.makedirs(os.path.dirname(conf), exist_ok=True)
+set_keys(conf, "global", values)
+print("OpenSnitch UI defaults written to %s: %s" % (conf, values))
+OSPY_EOF
+
+if [ "$ui_was_running" = 1 ] || { [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; }; then
+    if ! pgrep -u "$me" -f '[b]in/opensnitch-ui' >/dev/null 2>&1; then
+        setsid env QT_QPA_PLATFORMTHEME=qt5ct opensnitch-ui >/dev/null 2>&1 </dev/null &
+    fi
+fi
+
+ufw_summary="$(sudo ufw status 2>/dev/null || true)"
+os_state="$(systemctl is-active "$os_svc" 2>/dev/null || echo inactive)"
+echo
+echo "ufw:        ${ufw_summary%%$'\n'*}"
+echo "opensnitch: $os_state ($os_svc)"
+echo "Open the firewall GUI with: gufw-wayland (or Super + D > Firewall Configuration). OpenSnitch lives in the waybar tray."
+echo "Prompt answers are saved as rules in /etc/opensnitchd/rules/ (edit them from the OpenSnitch window > Rules tab)."

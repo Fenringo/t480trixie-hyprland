@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Instant FIFO client for the power dock inside sysmenu-daemon.
+set -euo pipefail
+
+cmd="${1:-toggle}"
+dir="${XDG_RUNTIME_DIR:-/tmp/sysmenu-$(id -u)}"
+fifo="$dir/sysmenu.fifo"
+lock="$dir/sysmenu-daemon.lock"
+sess="$dir/sysmenu.session"
+
+daemon_ready() {
+    [ -p "$fifo" ] && [ -e "$lock" ] && ! ( exec 8<"$lock" && flock -n 8 ) 2>/dev/null || return 1
+    if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        [ -r "$sess" ] || return 1
+        local swl="" ssig=""
+        { IFS= read -r swl || true; IFS= read -r ssig || true; } < "$sess"
+        [ -n "${WAYLAND_DISPLAY:-}" ] && [ "$swl" != "$WAYLAND_DISPLAY" ] && return 1
+        [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ "$ssig" != "$HYPRLAND_INSTANCE_SIGNATURE" ] && return 1
+    fi
+    return 0
+}
+
+if daemon_ready; then
+    timeout 0.5 sh -c 'printf "power %s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null && exit 0
+fi
+
+if [ -x "$HOME/.local/bin/sysmenu" ]; then
+    "$HOME/.local/bin/sysmenu" start >/dev/null 2>&1 || true
+    if daemon_ready; then
+        timeout 0.5 sh -c 'printf "power %s\n" "$1" > "$2"' _ "$cmd" "$fifo" 2>/dev/null && exit 0
+    fi
+fi
+
+echo "power-menu: sysmenu-daemon is not responding (run: sysmenu restart)" >&2
+exit 1
